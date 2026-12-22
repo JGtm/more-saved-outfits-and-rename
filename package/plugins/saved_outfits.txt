@@ -1,0 +1,6 @@
+# More Saved Outfits and Rename: how many saved outfits each character can have (the game: 10). From 10 to 31.
+# Restart the game after changing it.
+# WARNING: if you lower it or remove the plugin, the outfits beyond the limit are lost at the next save.
+saved_outfits=20
+# 1: RENAME lets you type any name. 0: the game's own list of names.
+rename=1
