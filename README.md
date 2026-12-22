@@ -78,8 +78,9 @@ lowering it, read the warning above. Only want the free names? Use saved_outfits
 Wardrobe > Outfits > Saved Outfits, pick an outfit, press RENAME, type, then:
 
 ```
-Enter    save the name
-Esc      cancel
+Enter    save the name (A on a controller)
+Esc      cancel (B on a controller)
+Ctrl+V   paste the first line of a copied text
 empty    back to "Outfit 1, 2, 3..."
 ```
 
@@ -127,7 +128,7 @@ says so in the log.
 ## Known limits
 
   * Only works with game version 1.0.2.1.
-  * The controller buttons do not work in the RENAME box: use Enter and Esc.
+  * In the RENAME box, A and B work on the controllers Windows sees as Xbox ones. Names are typed on the keyboard.
   * Mods that change the wardrobe's saved outfits, or the "shared" script in the
     same places, may conflict. Tested together with Extended Trunk Outfits,
     Kerosene and Wardrobe Studio 1.0.8 (Wardrobe Studio needs version 1.0.1 or
