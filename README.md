@@ -30,7 +30,7 @@ saves. Back up your save before installing, and before removing.
   * GTA VI v1.0.2.1, played on PC with a runner that loads VISE.
   * VISE with its ViceHook.dll (it is in the VISE package). Tested with VISE 0.9.0.
     The Luau runtime is not needed.
-    With an older ViceHook.dll beside VISE (0.9.0), the RENAME box goes through VISE itself (0.9.0 or later).
+    With an older ViceHook.dll beside VISE (0.9.0), the RENAME box goes through VISE itself (0.9.0 or later). With VISE 0.9.5 or later, that box is drawn in the game's own fonts and menu style.
   * A keyboard, to type names.
   * Your own copy of the game.
 

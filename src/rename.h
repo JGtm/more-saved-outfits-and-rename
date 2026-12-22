@@ -6,7 +6,7 @@
 //   REN_ASK, then the character, then the item of the row: opens the box; REN_WAIT, every 100 ms: still open?; REN_DRAW: redraw?
 #pragma once
 #include "input_shield.h"
-#include "vise_side.h"
+#include "style.h"
 #include <vector>
 #include <string>
 namespace ren {
@@ -348,13 +348,16 @@ static void main_loop() {
 static void VISE_CALL on_tick(void*, double) {
     ULONGLONG now = GetTickCount64(); InterlockedExchange64(&vs::g_ticked, (LONG64)now);
     static ULONGLONG last = 0; if (now - last > 5000) { last = now; language(); }  // also when the box goes through ViceHook
-    if (vs::g_use) safe_tick();
+    if (vs::g_use) { safe_tick(); if (g_ready) style::ask(); }
 }
 static void VISE_CALL on_hud(void*, const vise_draw_api_v1* d) {
     if (!d || d->size < vs::DRAW_NEEDS || d->viewport_width < 1 || d->viewport_height < 1) return;
     InterlockedExchange64(&vs::g_drawn, (LONG64)GetTickCount64());
     if (g_state != OPEN) return;
-    vs::g_d = d; draw(); vs::g_d = 0;
+    style::Text t; { Edit lock; t.name = g_text; t.caret = g_caret; t.all = g_all; }  // a copy
+    const Words* w = g_words; auto caps = [](const char* s) { std::wstring o = wide(s); for (wchar_t& c : o) c = towupper(c); return o; };
+    t.title = wide(w->title); t.save = caps(w->save); t.cancel = caps(w->cancel); t.empty = wide(w->empty); t.most = MAXLEN; t.pad = g_pad != 0;
+    style::box(d, t);
 }
 static void VISE_CALL on_vise_key(void*, uint32_t vk, int32_t down, uint32_t mods) {
     if (vk > 255) return;
@@ -369,7 +372,7 @@ static void vise_stop() {  // VISE is about to forget our callbacks; the hooks s
 static bool vise_start() {
     const vise_host_api_v1* h = 0; for (int t = 0; t < 100 && !(h = vs::g_host) && GetModuleHandleW(L"vise_core.dll"); t++) Sleep(50);  // VISE calls vise_plugin_init right after loading us
     if (!h || !vs::g_tick.id) return false;
-    V.drawRect = vs::rect; V.drawText = vs::words; V.getTextWidth = vs::width; V.textLabelGet = vs::text; V.blockGameInput = vs::block; V.release = vs::release;
+    V.textLabelGet = vs::text; V.blockGameInput = vs::block; V.release = vs::release;
     vise_status_t a = h->register_hud(h->ctx, on_hud, 0, &vs::g_hud), b = h->register_key(h->ctx, on_vise_key, 0, &vs::g_key);
     if (!a && !b) { InterlockedExchange(&vs::g_use, 1); return true; }
     say("rename: VISE refused (drawing %d, keys %d)", a, b);
