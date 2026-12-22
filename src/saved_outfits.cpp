@@ -21,6 +21,7 @@
 #include <cstring>
 #include <cstdarg>
 #include <algorithm>
+#include <vector>
 #include "sites.h"
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned u32; typedef unsigned long long u64;
 
@@ -104,6 +105,7 @@ static const u8 S_ITEM[11] = {0x56,0x57,0x48,0x83,0xEC,0x28,0x89,0xD6,0x48,0x89,
 static const u32 TYPE_OUTFIT = 0x857A36BB;
 typedef u8* (*FindItem)(void*, u32);
 static FindItem g_find = 0;
+static u64 g_other = 0;  // where the item search already jumps to, when another mod (VISE's clothing functions) got there first
 alignas(16) static u8 g_item[21][0x60];
 static volatile LONG g_asked = 0;
 static void* volatile g_db = 0;  // the item database, as the game gives it
@@ -181,71 +183,112 @@ template <int K> static u8 my_unlock(u32 id, u32 arg) {
     return r;
 }
 
-// The shop catalogue is loaded as is. A list in it = {u64 address, u16 count, u16 capacity}.
-struct Rows { unsigned off, stride, count; const char* name; };  // off = where the first original row is in the file
-static const Rows ROWS[4] = {{0x17F80, 24, 10, "rows, wardrobe 1"}, {0x45490, 24, 10, "rows, wardrobe 2"},
-                             {0x5AFE0, 8, 0, "item menus, wardrobe 1"}, {0x64438, 8, 0, "item menus, wardrobe 2"}};
-static const u32 LINK = 0xD3B360C4, MENU = 0xC2C6A68B;
-static u8* g_shop = 0; static u64* g_head[4]; static u8* g_buf[4];
-static bool is_shop(const u8* b, u64 size) {
-    if (size < 0x100000) return false;
-    u32 q[60];
-    if (!peek(b + ROWS[0].off, q, 24) || q[0] != ITEMS[0] || q[1] != LINK) return false;  // almost every region stops here
-    for (int k = 0; k < 2; k++) {
-        if (!peek(b + ROWS[k].off, q, 240)) return false;
-        for (int i = 0; i < 10; i++) if (q[6 * i] != ITEMS[i] || q[6 * i + 1] != LINK || q[6 * i + 2] || q[6 * i + 3] || q[6 * i + 4] || q[6 * i + 5]) return false;
-    }
-    for (int k = 2; k < 4; k++) if (!peek(b + ROWS[k].off, q, 8) || q[0] != ITEMS[0] || q[1] != MENU) return false;
+// The shop catalogue. The game keeps the address of the one it uses: another mod can load its own next to the original (1.0.0
+// looked for the original file and changed that one, which nobody read). A list in it = {u64 address, u16 count, u16 capacity}.
+//  root: +0x10 menus {u32 id; +8 nodes} (40 bytes), +0x20 maps {u32 menu id; +8 pairs {u32 item, u32 node key}, sorted} (24 bytes)
+//  node: +0 key, +0x18 child nodes, +0x28 rows {u32 item, ...} (24 bytes)
+// A node with the ten original rows is a "Saved Outfits" page: our rows go at its end, and in the map of its menu.
+static const u64 R_SHOP = 0xABB8E50;
+static const u32 ROW = 24, PAIR = 8;
+struct Head { u64 p; u16 n, cap; u32 pad; };
+struct Page { u64 rows, map; u32 menu, key; };  // addresses of the two lists
+static u64 g_shop = 0; static Page g_page_of[8]; static int g_pages = 0;
+static bool ptr(u64 p) { return p >= 0x10000 && p < 0x7FFFFFFF0000ULL && !(p & 3); }
+// Reads a whole list. false: not readable, or not a list.
+static bool list_at(u64 at, u32 size, std::vector<u8>& out, Head* h) {
+    if (!peek((void*)at, h, sizeof *h) || h->cap < h->n) return false;
+    out.resize((size_t)h->n * size);
+    return !h->n || (ptr(h->p) && peek((void*)h->p, out.data(), out.size()));
+}
+static bool has(const std::vector<u8>& v, u32 size, u32 id) { for (size_t i = 0; i + size <= v.size(); i += size) if (*(u32*)&v[i] == id) return true; return false; }
+static bool all_ours(const std::vector<u8>& v, u32 size) { for (int i = 0; i < g_extra; i++) if (!has(v, size, ITEM_BASE | (g_new[i] & 0xFFFF))) return false; return true; }
+static bool walk(u64 node, u32 menu, int depth, int& budget, std::vector<Page>& found) {
+    if (depth > 12 || --budget < 0 || !ptr(node)) return false;
+    Head h; std::vector<u8> v; u32 key;
+    if (!peek((void*)node, &key, 4) || !list_at(node + 0x28, ROW, v, &h)) return false;
+    bool ten = h.n >= 10; for (int i = 0; i < 10 && ten; i++) ten = has(v, ROW, ITEMS[i]);
+    if (ten) { bool k = false; for (Page& p : found) k |= p.rows == node + 0x28; if (!k) found.push_back({node + 0x28, 0, menu, key}); }
+    if (!list_at(node + 0x18, 8, v, &h)) return false;
+    for (u32 i = 0; i < h.n; i++) if (!walk(*(u64*)&v[8 * i], menu, depth + 1, budget, found)) return false;
     return true;
 }
-static bool rows_ok() {
-    for (int k = 0; k < 4; k++) { u64 v; if (!peek(g_head[k], &v, 8) || v != (u64)g_buf[k]) return false; }
+static bool rows_ok() {  // another mod may have made the lists longer since: fine as long as our rows are in them
+    Head h; std::vector<u8> v;
+    for (int k = 0; k < g_pages; k++)
+        if (!list_at(g_page_of[k].rows, ROW, v, &h) || !all_ours(v, ROW) || !list_at(g_page_of[k].map, PAIR, v, &h) || !all_ours(v, PAIR)) return false;
     return true;
 }
-static void rows() {  // called every second or so
-    if (g_shop && rows_ok()) return;
-    if (g_shop) { say("menu: the shop catalogue was loaded again"); g_shop = 0; }
-    MEMORY_BASIC_INFORMATION m; u8* found = 0; u64 size = 0; int n = 0;
-    for (u8* a = 0; VirtualQuery(a, &m, sizeof m) == sizeof m;) {
-        u8* b = (u8*)m.BaseAddress;
-        if (m.State == MEM_COMMIT && (m.Protect & PAGE_READWRITE) && !(m.Protect & (PAGE_GUARD | PAGE_WRITECOMBINE | PAGE_NOCACHE)) && is_shop(b, m.RegionSize)) { n++; found = b; size = m.RegionSize; }
-        if (b + m.RegionSize <= a) break; a = b + m.RegionSize;
+static bool writable(u64 at) {
+    MEMORY_BASIC_INFORMATION m;
+    return VirtualQuery((void*)at, &m, sizeof m) == sizeof m && m.State == MEM_COMMIT && (m.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) && !(m.Protect & PAGE_GUARD);
+}
+struct NewList { u64 at; Head old; u8* buf; u32 n; };
+// The list with our missing entries added. false: no memory, too long, or the list cannot be written.
+static bool longer(u64 at, u32 size, bool sorted, u32 key, NewList* o) {
+    std::vector<u8> v; if (!list_at(at, size, v, &o->old) || (at & 7) || !writable(at) || !writable(at + 8)) return false;
+    u8 model[ROW] = {0}; for (size_t i = 0; i + size <= v.size(); i += size) if (*(u32*)&v[i] == ITEMS[0]) memcpy(model, &v[i], size);
+    if (sorted) *(u32*)(model + 4) = key;
+    for (int i = 0; i < g_extra; i++) {
+        u32 id = ITEM_BASE | (g_new[i] & 0xFFFF); if (has(v, size, id)) continue;
+        *(u32*)model = id;
+        size_t to = v.size(); if (sorted) { to = 0; while (to < v.size() && *(u32*)&v[to] < id) to += size; }
+        v.insert(v.begin() + to, model, model + size);
     }
-    static int last = -1;
-    if (n != 1) { if (n > 1 && n != last) say("menu: %d copies of the shop catalogue in memory, waiting", n); last = n; return; }
+    o->at = at; o->n = (u32)(v.size() / size); if (o->n > 0xFFFF) return false;
+    o->buf = (u8*)VirtualAlloc(0, v.size(), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); if (!o->buf) return false;
+    memcpy(o->buf, v.data(), v.size()); return true;
+}
+static void write_lists(NewList* t, size_t n) {
     __try {
-        u64* h[4] = {0}; int c[4] = {0};
-        for (u64 i = 0; i + 16 <= size; i += 8) {
-            u64* q = (u64*)(found + i); u64 p = q[0]; u32 cnt = *(u16*)(q + 1), cap = *((u16*)(q + 1) + 1);
-            if (p < (u64)found || p >= (u64)found + size || !cnt || cap < cnt) continue;
-            for (int k = 0; k < 4; k++) {
-                u64 row = (u64)found + ROWS[k].off;
-                if (ROWS[k].count ? (p == row && cnt == ROWS[k].count) : (cnt > 1000 && p <= row && row < p + 8ull * cnt && (row - p) % 8 == 0)) { h[k] = q; c[k]++; }
-            }
-        }
-        static bool told = false;
-        for (int k = 0; k < 4; k++) if (c[k] != 1) { if (!told) say("menu: list \"%s\" found %d times, nothing changed", ROWS[k].name, c[k]); told = true; return; }
-        for (int k = 0; k < 4; k++) {
-            u32 cnt = *(u16*)(h[k] + 1), st = ROWS[k].stride; const u8* src = (const u8*)h[k][0];
-            u8* b = (u8*)VirtualAlloc(0, (cnt + g_extra) * st, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-            if (!b) { say("menu: no memory"); return; }
-            memcpy(b, src, cnt * st);
-            for (int i = 0; i < g_extra; i++, cnt++) {
-                u32 rec[6] = {ITEM_BASE | (g_new[i] & 0xFFFF), k < 2 ? LINK : MENU, 0, 0, 0, 0};
-                u32 at = cnt; if (k >= 2) { at = 0; while (at < cnt && *(u32*)(b + at * st) < rec[0]) at++; }  // the menus are sorted by item
-                memmove(b + (at + 1) * st, b + at * st, (cnt - at) * st); memcpy(b + at * st, rec, st);
-            }
-            g_head[k] = h[k]; g_buf[k] = b;
-            *(volatile u64*)h[k] = (u64)b; MemoryBarrier(); *(volatile u32*)(h[k] + 1) = cnt | (cnt << 16);
-            say("menu: %s, now %u", ROWS[k].name, cnt);
-        }
-        g_shop = found;
+        for (size_t i = 0; i < n; i++) { *(volatile u64*)t[i].at = (u64)t[i].buf; MemoryBarrier(); *(volatile u32*)(t[i].at + 8) = t[i].n | (t[i].n << 16); }
     } __except (EXCEPTION_EXECUTE_HANDLER) { say("menu: error while adding rows"); }
 }
+static void rows() {  // called every second or so
+    static const char* told = 0; static DWORD next = 0;
+    auto once = [](const char* t) { if (told != t) { told = t; say("menu: %s", t); } };
+    u64 root; if (!peek(g_game + R_SHOP, &root, 8) || !ptr(root)) return;  // not loaded yet
+    if (g_shop && root == g_shop && rows_ok()) return;
+    if (GetTickCount() - next > 0x7FFFFFFF) return;  // a failed try: not again before 5 s
+    if (g_shop) { say("menu: the shop catalogue %s", root == g_shop ? "was loaded again" : "in use is another one now"); g_shop = 0; }
+    next = GetTickCount() + 5000;
+    std::vector<Page> found; std::vector<u8> menus, maps, v; Head h, hm, hp; int budget = 65536;
+    if (!list_at(root + 0x10, 40, menus, &h) || !list_at(root + 0x20, 24, maps, &hm)) { once("the shop catalogue is not as expected, nothing changed"); return; }
+    for (u32 i = 0; i < h.n; i++) {
+        Head hn; if (!list_at(h.p + 40ull * i + 8, 8, v, &hn)) { once("the shop catalogue is not as expected, nothing changed"); return; }
+        for (u32 j = 0; j < hn.n; j++) if (!walk(*(u64*)&v[8 * j], *(u32*)&menus[40 * i], 1, budget, found)) { once("the shop catalogue is not as expected, nothing changed"); return; }
+    }
+    if (found.empty() || found.size() > 8) { once(found.empty() ? "no Saved Outfits page in the shop catalogue, nothing changed" : "too many Saved Outfits pages, nothing changed"); return; }
+    for (Page& p : found) {
+        for (u32 i = 0; i < hm.n; i++) if (*(u32*)&maps[24 * i] == p.menu) p.map = hm.p + 24ull * i + 8;
+        if (!p.map || !list_at(p.map, PAIR, v, &hp) || !has(v, PAIR, ITEMS[0])) { once("a Saved Outfits page is not in the list of its menu, nothing changed"); return; }
+    }
+    // everything is ready before the first write
+    std::vector<NewList> todo; bool ok = true;
+    for (Page& p : found) for (int k = 0; k < 2 && ok; k++) {
+        u64 at = k ? p.map : p.rows; bool twice = false; for (NewList& t : todo) twice |= t.at == at;
+        if (twice) continue;
+        NewList t = {}; ok = longer(at, k ? PAIR : ROW, k == 1, p.key, &t); if (t.buf) todo.push_back(t);
+    }
+    if (!ok) { for (NewList& t : todo) VirtualFree(t.buf, 0, MEM_RELEASE); once("the lists cannot be made longer, nothing changed"); return; }
+    write_lists(todo.data(), todo.size());
+    g_pages = 0; for (Page& p : found) g_page_of[g_pages++] = p;
+    if (!rows_ok()) { once("UNEXPECTED, our rows are not in the lists"); return; }
+    g_shop = root; told = 0;
+    for (Page& p : found) { Head a, b; peek((void*)p.rows, &a, sizeof a); peek((void*)p.map, &b, sizeof b); say("menu: page %08X, now %u rows, %u items in its menu", p.menu, a.n, b.n); }
+}
 
+// Where a jump written over a function goes (E9 rel32, or FF25 with the address right after); 0 = no such jump, or to nowhere.
+static u64 jump_at(const u8* p) {
+    u8 b[14]; u64 to = 0; int d; if (!peek(p, b, 14)) return 0;
+    if (b[0] == 0xE9) { memcpy(&d, b + 1, 4); to = (u64)p + 5 + (long long)d; }
+    else if (b[0] == 0xFF && b[1] == 0x25) { memcpy(&d, b + 2, 4); if (!peek(p + 6 + d, &to, 8)) return 0; }
+    MEMORY_BASIC_INFORMATION m;
+    const DWORD run = PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    return to && VirtualQuery((void*)to, &m, sizeof m) == sizeof m && m.State == MEM_COMMIT && (m.Protect & run) ? to : 0;
+}
 static bool hook_engine() {
     __try {
-        if (memcmp(g_game + R_ITEM, S_ITEM, 11)) { say("engine: item search not as expected (other game version, or another mod): nothing will be changed"); return false; }
+        if (memcmp(g_game + R_ITEM, S_ITEM, 11) && !(g_other = jump_at(g_game + R_ITEM))) { say("engine: item search not as expected (other game version, or another mod): nothing will be changed"); return false; }
         if (memcmp(g_game + R_CALL, S_CALL, 5) || memcmp(g_game + R_FILL, S_FILL, 8) || memcmp(g_game + R_GROW, S_GROW, 16) ||
             memcmp(g_game + R_OWN[0], S_OWN[0], 5) || memcmp(g_game + R_OWN[1], S_OWN[1], 5) || memcmp(g_game + R_OWN[2], S_OWN[2], 5)) {
             say("engine: code not as expected (other game version, or another mod): nothing will be changed"); return false; }
@@ -262,7 +305,7 @@ static bool hook_engine() {
     DWORD old;
     // item search: 5 byte jump -> t+16 -> my_find; the original goes on from t+32 (its first 6 bytes, then the rest)
     u8* it = g_game + R_ITEM; f = (void*)my_find; memcpy(t + 16, j, 6); memcpy(t + 22, &f, 8);
-    f = it + 6; memcpy(t + 32, S_ITEM, 6); memcpy(t + 38, j, 6); memcpy(t + 44, &f, 8); g_find = (FindItem)(t + 32);
+    f = it + 6; memcpy(t + 32, S_ITEM, 6); memcpy(t + 38, j, 6); memcpy(t + 44, &f, 8); g_find = g_other ? (FindItem)g_other : (FindItem)(t + 32);
     long long rel2 = (t + 16) - (it + 5);
     if (rel2 > 0x7FFFFFFFLL || rel2 < -0x7FFFFFFFLL || ((u64)it & 7)) { say("engine: jump too far: nothing will be changed"); return false; }
     const int NC = 3 + NU;  // calls to redirect: 3 for ownership, then the unlock list; stubs at t+64, t+80...
@@ -288,6 +331,7 @@ static bool hook_engine() {
     int r32 = (int)rel; memcpy(site + 1, &r32, 4);
     VirtualProtect(site, 5, old, &old); FlushInstructionCache(GetCurrentProcess(), site, 5);
     u16 n = *(u16*)(g_game + R_LIST + 8);
+    if (g_other) say("engine: another mod already answers the item search: ours goes first, then theirs");
     say("engine: hooked%s", n ? " (the list was already filled: the new slots come at the next save loading)" : "");
     return true;
 }
@@ -413,12 +457,14 @@ static DWORD WINAPI worker(LPVOID) {
         ren::watch(g_at[0], !g_extra || g_done[0]);
         const int ns = g_extra ? NS : 1; bool missing = false; for (int s = 0; s < ns; s++) missing |= !g_at[s];
         // scripts are loaded in the game's resource memory, at round addresses; now and then, look everywhere in it
-        if (missing && now - scan >= (now - t0 < 300000 ? 3000u : 20000u)) { search(0x2000000000ULL, 0x3000000000ULL, 0x10000); scan = GetTickCount(); }
-        static DWORD wide = 0; if (!wide) wide = now;
-        if (missing && now - wide >= 180000) {
-            if (g_at[0]) search(0x2000000000ULL, 0x3000000000ULL, 0x1000); else search(0x10000, 0x7FFFFFFF0000ULL, 0x100000);
-            wide = GetTickCount();
-        }
+        // where that memory is depends on the runner (LMB 0x23..., VODKA 0x27... or 0x1D...): around a script already found, else
+        // the usual places first, then everywhere at 1 MB steps
+        static DWORD wide = 0, fine = 0; if (!fine) { fine = now; wide = now - 12000; }
+        u64 lo = 0x1000000000ULL, hi = 0x4000000000ULL;
+        for (int s = 0; s < ns; s++) if (g_at[s]) { u64 a = (u64)g_at[s]; lo = a > 0x810000000ULL ? a - 0x800000000ULL : 0x10000; hi = a + 0x800000000ULL; break; }
+        if (missing && now - scan >= (now - t0 < 300000 ? 3000u : 20000u)) { search(lo, hi, 0x10000); scan = GetTickCount(); }
+        if (!g_at[0] && now - wide >= (now - t0 < 300000 ? 15000u : 60000u)) { search(0x10000, 0x7FFFFFFF0000ULL, 0x100000); wide = GetTickCount(); }
+        if (missing && g_at[0] && now - fine >= 180000) { search(lo, hi, 0x1000); fine = GetTickCount(); }
         if (!warned && now - t0 > 240000) for (int s = 0; s < ns; s++) if (!g_at[s]) { warned = true; say("script %s not found after 4 minutes", g_scripts[s].name); }
         static DWORD row = 0; if (now - row > 1000 && g_done[0] && g_done[1]) { row = now; rows(); }  // rows last: everything behind them is ready
         static bool asked = false; if (g_asked && !asked) { asked = true; say("menu: the game asked for our rows"); }
@@ -434,7 +480,7 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD r, LPVOID) {
         char* s = strrchr(g_dir, '\\'); if (s) s[1] = 0;
         snprintf(g_log, sizeof g_log, "%ssaved_outfits.log", g_dir);
         ren::g_self = h; load_settings(); prepare();
-        say("More Saved Outfits and Rename 1.0.0 loaded: %d saved outfits per character", g_total);
+        say("More Saved Outfits and Rename 1.0.1 loaded: %d saved outfits per character", g_total);
         CloseHandle(CreateThread(0, 0, worker, 0, 0, 0));
     }
     return TRUE;

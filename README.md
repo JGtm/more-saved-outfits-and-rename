@@ -4,7 +4,7 @@ GTA VI single-player mod (VISE plugin), for game v1.0.2.1.
 
 ![Saved Outfits menu: typed names, 31/31 outfits created](screenshots/saved-outfits.jpg)
 
-**Download:** see [Releases](../../releases) (`More-Saved-Outfits-and-Rename-1.0.0.zip`, with checksums).
+**Download:** see [Releases](../../releases) (`More-Saved-Outfits-and-Rename-1.0.1.zip`, with checksums).
 
 The wardrobe only holds 10 saved outfits per character, and RENAME only offers a
 list of ready-made names. With this mod:
@@ -33,8 +33,8 @@ saves. Back up your save before installing, and before removing.
   * A keyboard, to type names.
   * Your own copy of the game.
 
-The features were tested in game on LMB. Not tested on VODKA or others yet:
-feedback welcome.
+Tested in game on LMB and VODKA. Not tested on other runners yet: feedback
+welcome.
 
 ## Install
 
@@ -116,8 +116,9 @@ says so in the log.
      loads them like the others.
   2. Four game scripts check "is this a saved outfit?" against those 10 names. The
      plugin makes them accept the new ones, once the scripts have fully loaded.
-  3. Each row of the menu is an item of the game's catalogue. The plugin adds rows
-     in memory and answers for them.
+  3. Each row of the menu is an item of the game's catalogue. The plugin asks the
+     game which catalogue is in use (another mod may have replaced it), adds rows
+     to it in memory and answers for them.
   4. The game stores a name as a number, never as text. A typed name gets a new
      number, and the plugin gives the text when the game looks that number up.
 
@@ -126,8 +127,9 @@ says so in the log.
   * Only works with game version 1.0.2.1.
   * The controller buttons do not work in the RENAME box: use Enter and Esc.
   * Mods that change the wardrobe's saved outfits, or the "shared" script in the
-    same places, may conflict. Tested together with Extended Trunk Outfits and
-    Kerosene.
+    same places, may conflict. Tested together with Extended Trunk Outfits,
+    Kerosene and Wardrobe Studio 1.0.8 (Wardrobe Studio needs version 1.0.1 or
+    newer of this mod).
 
 ## Building from source
 
