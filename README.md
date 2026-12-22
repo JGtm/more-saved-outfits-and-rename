@@ -2,9 +2,11 @@
 
 GTA VI single-player mod (VISE plugin), for game v1.0.2.1.
 
-![Saved Outfits menu: typed names, 31/31 outfits created](screenshots/saved-outfits.jpg)
+![More Saved Outfits and Rename](screenshots/cover.png)
 
 **Download:** see [Releases](../../releases) (`More-Saved-Outfits-and-Rename-1.0.1.zip`, with checksums).
+
+![Saved Outfits menu: typed names, 31/31 outfits created](screenshots/saved-outfits.jpg)
 
 The wardrobe only holds 10 saved outfits per character, and RENAME only offers a
 list of ready-made names. With this mod:
