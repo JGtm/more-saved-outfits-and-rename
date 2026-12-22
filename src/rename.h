@@ -164,27 +164,83 @@ static void type(DWORD vk, BYTE scan) {  // with the player's own layout, accent
     u8 st[256] = {0}; auto held = [&](int k) { if (GetAsyncKeyState(k) < 0) st[k] = 0x80; };
     for (int k : {VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_MENU, VK_LMENU, VK_RMENU}) held(k);
     if (g_mods & VISE_KEY_MOD_SHIFT) st[VK_SHIFT] = 0x80; if (g_mods & VISE_KEY_MOD_CTRL) st[VK_CONTROL] = 0x80; if (g_mods & VISE_KEY_MOD_ALT) st[VK_MENU] = 0x80;
+    if (GetKeyState(VK_CAPITAL) & 1) st[VK_CAPITAL] = 1;
     HKL kl = REN_LAYOUT();
     wchar_t o[8]; int n = ToUnicodeEx(vk, scan, st, o, 8, 4, kl);  // 4: does not touch the keyboard's own state
-    if (n < 0) { g_dead = o[0]; return; }
+    static const wchar_t D[] = L"^\x00A8`\x00B4~\x02C6\x02DC'\"", M[] = L"\x0302\x0308\x0300\x0301\x0303\x0302\x0303\x0301\x0308";  // the last two: US-International
+    // The game's own window translates the key before we see it: Windows then has the ^ waiting already and gives it twice.
+    if (n < 0 || (n == 2 && o[0] == o[1] && wcschr(D, o[0]))) { if (g_dead) { insert(g_dead); insert(o[0]); g_dead = 0; } else g_dead = o[0]; return; }
     for (int i = 0; i < n; i++) {
         wchar_t c = o[i];
         if (g_dead) {  // ^ then e: one accented letter
-            static const wchar_t D[] = L"^\x00A8`\x00B4~\x02C6\x02DC", M[] = L"\x0302\x0308\x0300\x0301\x0303\x0302\x0303";
             const wchar_t* p = wcschr(D, g_dead); wchar_t two[2] = {c, p ? M[p - D] : L'\0'}, r[4]; wchar_t d = g_dead; g_dead = 0;
+            if ((d == L'\'' || d == L'"') && !wcschr(L"aeiouyAEIOUY", c)) {  // US-International: Lucia's keeps its 's, 'c is a c with a cedilla
+                if (d == L'\'' && (c == L'c' || c == L'C')) { insert(c == L'c' ? L'\x00E7' : L'\x00C7'); continue; }
+                p = 0;
+            }
             if (p && c != L' ' && FoldStringW(MAP_PRECOMPOSED, two, 2, r, 4) == 1 && r[0] < 0x180) { insert(r[0]); continue; }
             insert(d == 0x02C6 ? L'^' : d); if (c == L' ') continue;
         }
         insert(c);
     }
 }
-static int g_done = 0;  // 1 = Enter, 2 = Esc
+// Ctrl+V: the first line of the clipboard. Read before the text is locked: another program may take its time to give it.
+static std::wstring clipboard() {
+    std::wstring r; if (!OpenClipboard(0)) return r;
+    if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) if (const wchar_t* p = (const wchar_t*)GlobalLock(h)) { r.assign(p, wcsnlen(p, std::min<size_t>(GlobalSize(h) / 2, 1000))); GlobalUnlock(h); }
+    CloseClipboard(); return r;
+}
+#ifndef REN_CLIPBOARD  // the tests give their own
+#define REN_CLIPBOARD clipboard
+#endif
+static void paste(std::wstring t) {
+    t.erase(0, t.find_first_not_of(L" \t\r\n")); t.resize(std::min(t.size(), t.find_first_of(L"\r\n"))); if (t.empty()) return;
+    wchar_t b[1100]; int n = FoldStringW(MAP_PRECOMPOSED, t.c_str(), (int)t.size(), b, 1100); if (n > 0) t.assign(b, n);  // e + accent: one letter
+    g_dead = 0; for (wchar_t c : t) insert(c == L'\t' ? L' ' : c);
+}
+static int g_done = 0;  // 1 = Enter or A, 2 = Esc or B
+
+// ---- controller: A and B, read with XInput (VISE only gives the keyboard) ----
+struct Pad { u32 packet; u16 buttons; u8 lt, rt; short stick[4]; };  // XINPUT_STATE
+static const u16 PAD_A = 0x1000, PAD_B = 0x2000;
+static volatile LONG g_pad = 0;  // the box shows the controller's buttons: it was used last
+static bool pad(Pad* p) {  // p: zeros; game thread; false: no controller, or another window is in front
+    typedef DWORD (WINAPI* Get)(DWORD, Pad*); static Get get = 0; static bool asked = false, there[4] = {false}; static ULONGLONG next = 0;
+    if (!asked) { asked = true; if (HMODULE x = LoadLibraryW(L"xinput1_4.dll")) get = (Get)GetProcAddress(x, "XInputGetState"); }
+    DWORD in_front = 0; GetWindowThreadProcessId(GetForegroundWindow(), &in_front); if (!get || in_front != GetCurrentProcessId()) return false;
+    ULONGLONG now = GetTickCount64(); bool look = now >= next, any = false; if (look) next = now + 1000;  // asking for one that is not there is slow
+    for (int i = 0; i < 4; i++) {  // all of them together: a second one may be the player's
+        Pad q = {}; if (!there[i] && !look) continue;
+        there[i] = !get(i, &q); if (!there[i]) continue;
+        any = true; p->buttons |= q.buttons; p->lt = std::max(p->lt, q.lt); p->rt = std::max(p->rt, q.rt);
+        for (int k = 0; k < 4; k++) if (abs(q.stick[k]) > abs(p->stick[k])) p->stick[k] = q.stick[k];
+    }
+    return any;
+}
+#ifndef REN_PAD  // the tests give their own
+#define REN_PAD pad
+#endif
+static bool pad_held() { Pad p = {}; return REN_PAD(&p) && (p.buttons & (PAD_A | PAD_B)); }
+static void pad_step(bool opening) {  // game thread, while the box is open
+    static u16 before = 0; Pad p = {}; if (!REN_PAD(&p)) { before = 0xFFFF; if (opening) g_pad = 0; return; }
+    bool used = p.buttons || p.lt > 60 || p.rt > 60; for (short v : p.stick) used |= v > 16000 || v < -16000;
+    if (opening) {  // opened with the controller? A button is still down, or the keyboard and mouse were quiet
+        LASTINPUTINFO l = {sizeof l, 0}; g_pad = used || (GetLastInputInfo(&l) && GetTickCount() - l.dwTime > 1000); before = p.buttons; return;
+    }
+    if (used) g_pad = 1;
+    u16 fresh = p.buttons & ~before; before = p.buttons;  // not the button that opened the box
+    Edit lock; if (!g_done && (fresh & (PAD_A | PAD_B))) g_done = fresh & PAD_B ? 2 : 1;
+}
 static void on_key(DWORD vk, WORD, BYTE scan, BOOL, BOOL, BOOL was, BOOL up) {
     if (g_state != OPEN || vk > 255) return;
+    auto held = [](int k, u32 m) { return (g_mods & m) || GetAsyncKeyState(k) < 0; };
+    bool v = vk == 'V' && !up && !was && held(VK_CONTROL, VISE_KEY_MOD_CTRL) && !held(VK_MENU, VISE_KEY_MOD_ALT); std::wstring clip; if (v) clip = REN_CLIPBOARD();
     Edit lock;
     if (up) { g_fresh[vk] = false; return; }
     if (!was) g_fresh[vk] = true;
+    if (!(vk >= 0xC3 && vk <= 0xDA)) g_pad = 0;
     if (!g_fresh[vk] || g_done) return;  // held since before the box opened (the RENAME key itself)
+    if (v) { paste(clip); return; }
     switch (vk) {
         case VK_RETURN: case VK_GAMEPAD_A: g_done = 1; return;
         case VK_ESCAPE: case VK_GAMEPAD_B: g_done = 2; return;
@@ -199,15 +255,15 @@ static void on_key(DWORD vk, WORD, BYTE scan, BOOL, BOOL, BOOL was, BOOL up) {
     if (vk < 0xC3 || vk > 0xDA) type(vk, scan);  // not the pad's buttons
 }
 // The box in the game's language (UTF-8, as bytes); English for the languages not listed.
-struct Words { const char *code, *title, *help; };
+struct Words { const char *code, *title, *enter, *save, *esc, *cancel, *empty; };
 static const Words WORDS[] = {
-    {"en", "RENAME OUTFIT", "ENTER  Save          ESC  Cancel          Empty = Outfit 1, 2, 3..."},
-    {"fr", "RENOMMER LA TENUE", "ENTR\xC3\x89" "E  Enregistrer      \xC3\x89" "CHAP  Annuler      Vide = nom par d\xC3\xA9" "faut"},
-    {"de", "OUTFIT UMBENENNEN", "EINGABE  Speichern      ESC  Abbrechen      Leer = Standardname"},
-    {"it", "RINOMINA COMPLETO", "INVIO  Salva      ESC  Annulla      Vuoto = nome predefinito"},
-    {"es", "CAMBIAR NOMBRE DEL CONJUNTO", "INTRO  Guardar      ESC  Cancelar      Vac\xC3\xADo = nombre predeterminado"},
-    {"mx", "CAMBIAR NOMBRE DEL CONJUNTO", "INTRO  Guardar      ESC  Cancelar      Vac\xC3\xADo = nombre predeterminado"},
-    {"pt", "RENOMEAR TRAJE", "ENTER  Salvar      ESC  Cancelar      Vazio = nome padr\xC3\xA3o"},
+    {"en", "RENAME OUTFIT", "ENTER", "Save", "ESC", "Cancel", "Empty = Outfit 1, 2, 3..."},
+    {"fr", "RENOMMER LA TENUE", "ENTR\xC3\x89" "E", "Enregistrer", "\xC3\x89" "CHAP", "Annuler", "Vide = nom par d\xC3\xA9" "faut"},
+    {"de", "OUTFIT UMBENENNEN", "EINGABE", "Speichern", "ESC", "Abbrechen", "Leer = Standardname"},
+    {"it", "RINOMINA COMPLETO", "INVIO", "Salva", "ESC", "Annulla", "Vuoto = nome predefinito"},
+    {"es", "CAMBIAR NOMBRE DEL CONJUNTO", "INTRO", "Guardar", "ESC", "Cancelar", "Vac\xC3\xADo = nombre predeterminado"},
+    {"mx", "CAMBIAR NOMBRE DEL CONJUNTO", "INTRO", "Guardar", "ESC", "Cancelar", "Vac\xC3\xADo = nombre predeterminado"},
+    {"pt", "RENOMEAR TRAJE", "ENTER", "Salvar", "ESC", "Cancelar", "Vazio = nome padr\xC3\xA3o"},
 };
 static const Words* volatile g_words = WORDS;
 static void language() {  // game thread: the game gives the joaat of a code, "fr" or "fr-fr"
@@ -230,8 +286,9 @@ static void draw() {
     if (g_all && !t.empty()) V.drawRect(tx - 0.002f, fy + 0.008f, width(t) + 0.004f, fh - 0.016f, 0xF2709CA0);
     V.drawText(t.c_str(), tx, ty, S, 0xFFFFFFFF, 0);
     if (!g_all && GetTickCount64() / 500 % 2 == 0) V.drawRect(tx + width(l), fy + 0.010f, 0.0012f, fh - 0.020f, 0xFFFFFFFF);
-    float hs = 0.019f, hw = V.getTextWidth(w->help, hs); if (hw > W - 0.028f) hs *= (W - 0.028f) / hw;  // never wider than the box
-    V.drawText(w->help, X + W / 2, Y + 0.152f, hs, 0xC8C8D0FF, 1);
+    char help[200]; snprintf(help, sizeof help, "%s  %s      %s  %s      %s", g_pad ? "A" : w->enter, w->save, g_pad ? "B" : w->esc, w->cancel, w->empty);
+    float hs = 0.019f, hw = V.getTextWidth(help, hs); if (hw > W - 0.028f) hs *= (W - 0.028f) / hw;  // never wider than the box
+    V.drawText(help, X + W / 2, Y + 0.152f, hs, 0xC8C8D0FF, 1);
 }
 
 // Worker thread: a label of ours in the storage without a text (names file lost) reads "Outfit", not a blank row.
@@ -245,7 +302,7 @@ static bool label_exists(u32 k) { char b[16]; return V.textLabelGet(k, b, sizeof
 static void begin() {
     char b[256] = ""; const char* t = find(g_was); if (!t && g_was != GENERIC && V.textLabelGet(g_was, b, sizeof b) > 0) t = b;
     { Edit lock; g_dead = 0; g_done = 0; memset(g_fresh, 0, sizeof g_fresh); g_text = t ? clean(wide(t)) : L""; g_caret = g_text.size(); g_all = !g_text.empty(); }
-    shield::hold(300); int n = shield::up(g_game); say("rename: box opened, %d input functions held", n);
+    pad_step(true); shield::hold(300); int n = shield::up(g_game); say("rename: box opened, %d input functions held", n);
     InterlockedExchange(&g_state, OPEN);
 }
 static void finish() {
@@ -271,12 +328,13 @@ static void tick() {
     }
     if (s == ASKED) { begin(); s = OPEN; held = true; }
     if (s != CLOSED && now - (ULONGLONG)g_poll > 5000) { say("rename: the menu is gone, box closed"); InterlockedExchange(&g_state, CLOSED); s = CLOSED; }
+    if (s == OPEN) pad_step(false);
     if (s == OPEN && g_done) { finish(); s = g_state; }
     if (s == OPEN && !vs::g_use) draw();  // through VISE: on_hud
     if (s != CLOSED) close = now;
     if (!held) return;
-    // the game gets its keys back once Enter / Esc is up again (1.5 s at most)
-    bool down = false; for (int k : {VK_RETURN, VK_ESCAPE, VK_LBUTTON}) down |= GetAsyncKeyState(k) < 0;
+    // the game gets its keys back once Enter / Esc, or A / B, is up again (1.5 s at most)
+    bool down = pad_held(); for (int k : {VK_RETURN, VK_ESCAPE, VK_LBUTTON}) down |= GetAsyncKeyState(k) < 0;
     if (s != CLOSED || now - close < 200 || (down && now - close < 1500)) { V.blockGameInput(1 | 2 | 4); shield::hold(150); }
     else { held = false; if (V.release) V.release(); shield::down(); }
 }
