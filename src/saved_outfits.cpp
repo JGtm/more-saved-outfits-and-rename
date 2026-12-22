@@ -436,9 +436,10 @@ static DWORD WINAPI worker(LPVOID) {
     for (int t = 0; t < 6000 && !g_game; t++) {
         if (HMODULE vh = GetModuleHandleW(L"ViceHook.dll"))
             if (void* (*g)() = (void* (*)())GetProcAddress(vh, "getGameBase")) g_game = (u8*)g();
+        if (!g_game) g_game = vs::game_base();
         if (!g_game) Sleep(50);
     }
-    if (!g_game) { say("ViceHook.dll (getGameBase) not found: nothing will be changed"); return 0; }
+    if (!g_game) { say("neither ViceHook.dll (getGameBase) nor VISE gave the game: nothing will be changed"); return 0; }
     if (!hook_engine()) return 0;
     ren::start(GetModuleHandleW(L"ViceHook.dll"));
     DWORD t0 = GetTickCount(), scan = 0; bool warned = false;
@@ -478,6 +479,8 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD r, LPVOID) {
         DisableThreadLibraryCalls(h);
         GetModuleFileNameA(h, g_dir, MAX_PATH);
         char* s = strrchr(g_dir, '\\'); if (s) s[1] = 0;
+        s = strstr(g_dir, "\\.vise-hot\\"); if (s) s[1] = 0;  // VISE's plugin watch loads a copy from there
+        HMODULE self; GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, g_dir, &self);  // the game keeps calling us: never unloaded
         snprintf(g_log, sizeof g_log, "%ssaved_outfits.log", g_dir);
         ren::g_self = h; load_settings(); prepare();
         say("More Saved Outfits and Rename 1.0.1 loaded: %d saved outfits per character", g_total);
@@ -485,3 +488,12 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD r, LPVOID) {
     }
     return TRUE;
 }
+
+// VISE calls this right after loading the plugin. Never refuses: without it, the plugin works as before.
+VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
+    if (!host || !info) return VISE_ERR_INVALID_ARG;
+    *info = {sizeof *info, host->abi_major, (uint16_t)std::min<int>(host->abi_minor, VISE_ABI_MINOR), vs::view("More Saved Outfits and Rename"), vs::view("1.0.1"), vs::view("Vausito")};
+    if (vs::usable(host)) { host->register_tick(host->ctx, ren::on_tick, 0, &vs::g_tick); vs::g_host = host; }  // here and not later: VISE's tick list has no lock
+    return VISE_OK;
+}
+VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1*) { ren::vise_stop(); }

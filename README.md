@@ -30,6 +30,7 @@ saves. Back up your save before installing, and before removing.
   * GTA VI v1.0.2.1, played on PC with a runner that loads VISE.
   * VISE with its ViceHook.dll (it is in the VISE package). Tested with VISE 0.9.0.
     The Luau runtime is not needed.
+    With an older ViceHook.dll beside VISE (0.9.0), the RENAME box goes through VISE itself (0.9.0 or later).
   * A keyboard, to type names.
   * Your own copy of the game.
 
@@ -126,6 +127,8 @@ says so in the log.
 
   * Only works with game version 1.0.2.1.
   * The controller buttons do not work in the RENAME box: use Enter and Esc.
+  * The box follows the game's language in English, French, German, Italian, Spanish and Portuguese; it is in English otherwise.
+  * If VISE reloads the plugin while the game runs, restart the game: RENAME does nothing until then.
   * Mods that change the wardrobe's saved outfits, or the "shared" script in the
     same places, may conflict. Tested together with Extended Trunk Outfits,
     Kerosene and Wardrobe Studio 1.0.8 (Wardrobe Studio needs version 1.0.1 or

@@ -6,6 +6,7 @@
 //   REN_ASK, then the character, then the item of the row: opens the box; REN_WAIT, every 100 ms: still open?; REN_DRAW: redraw?
 #pragma once
 #include "input_shield.h"
+#include "vise_side.h"
 #include <vector>
 #include <string>
 namespace ren {
@@ -19,6 +20,7 @@ static struct {
     void (*scriptRegister)(HMODULE, void (*)()); void (*scriptWait)(DWORD); void (*keyboardHandlerRegister)(KeyFn); void (*blockGameInput)(uint32_t);
     void (*drawRect)(float, float, float, float, uint32_t); void (*drawText)(const char*, float, float, float, uint32_t, int); float (*getTextWidth)(const char*, float);
     int (*textLabelGet)(uint32_t, char*, int);
+    void (*release)();  // only through VISE: gives the keys back
 } V;
 bool g_on = true; static HMODULE g_self = 0;
 static volatile LONG g_ready = 0;
@@ -105,10 +107,13 @@ static bool used(u32* k, int* n, int cap) {  // every label of ours in the stora
 enum { CLOSED, ASKED, OPEN, READY, CANCEL };
 static volatile LONG g_state = CLOSED, g_draw = 0; static volatile LONG64 g_poll = 0;
 static u32 g_who = 0, g_slot = 0, g_was = 0, g_new = 0;
+static SRWLOCK g_edit = SRWLOCK_INIT;  // the text: typed, drawn and read on different threads
+struct Edit { Edit() { AcquireSRWLockExclusive(&g_edit); } ~Edit() { ReleaseSRWLockExclusive(&g_edit); } };
 static std::wstring g_text; static size_t g_caret = 0; static bool g_all = false; static wchar_t g_dead = 0; static bool g_fresh[256];
 
 static bool open(u32 who, u32 item) {  // game thread: RENAME pressed
     if (!g_ready || g_state != CLOSED || !g_db) return false;
+    if (vs::g_use && !vs::alive()) { say("rename: VISE does not draw or run right now, box not opened"); return false; }
     __try {
         u8* m = my_find(g_db, item); if (!m || *(u32*)(m + 0xC) != TYPE_OUTFIT) { say("rename: %08X is not a saved outfit", item); return false; }
         u32 slot = *(u32*)(m + 0x28); Case* c = one(who, slot);
@@ -135,6 +140,7 @@ static bool ask(u32 id, u8* out) {  // every call of the native goes through her
     if (id == REN_ASK) { thread = GetCurrentThreadId(); step = 1; *out = 0; return true; }
     if (id == REN_WAIT) {
         step = 0; g_poll = GetTickCount64(); LONG s = g_state;
+        if (vs::g_use && (s == ASKED || s == OPEN) && !vs::alive()) { say("rename: VISE stopped, box closed"); InterlockedExchange(&g_state, CLOSED); s = CLOSED; vs::release(); shield::down(); }  // never leave the game waiting
         if (s == READY) { apply(); InterlockedExchange(&g_state, CLOSED); } else if (s == CANCEL) InterlockedExchange(&g_state, CLOSED);
         *out = s == ASKED || s == OPEN; return true;
     }
@@ -153,9 +159,11 @@ static HKL layout() { HWND w = GetForegroundWindow(); return GetKeyboardLayout(w
 #ifndef REN_LAYOUT  // the tests give their own
 #define REN_LAYOUT layout
 #endif
+static u32 g_mods = 0;  // Shift, Ctrl and Alt as VISE gives them with the key
 static void type(DWORD vk, BYTE scan) {  // with the player's own layout, accents included
     u8 st[256] = {0}; auto held = [&](int k) { if (GetAsyncKeyState(k) < 0) st[k] = 0x80; };
     for (int k : {VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_MENU, VK_LMENU, VK_RMENU}) held(k);
+    if (g_mods & VISE_KEY_MOD_SHIFT) st[VK_SHIFT] = 0x80; if (g_mods & VISE_KEY_MOD_CTRL) st[VK_CONTROL] = 0x80; if (g_mods & VISE_KEY_MOD_ALT) st[VK_MENU] = 0x80;
     HKL kl = REN_LAYOUT();
     wchar_t o[8]; int n = ToUnicodeEx(vk, scan, st, o, 8, 4, kl);  // 4: does not touch the keyboard's own state
     if (n < 0) { g_dead = o[0]; return; }
@@ -173,6 +181,7 @@ static void type(DWORD vk, BYTE scan) {  // with the player's own layout, accent
 static int g_done = 0;  // 1 = Enter, 2 = Esc
 static void on_key(DWORD vk, WORD, BYTE scan, BOOL, BOOL, BOOL was, BOOL up) {
     if (g_state != OPEN || vk > 255) return;
+    Edit lock;
     if (up) { g_fresh[vk] = false; return; }
     if (!was) g_fresh[vk] = true;
     if (!g_fresh[vk] || g_done) return;  // held since before the box opened (the RENAME key itself)
@@ -189,10 +198,29 @@ static void on_key(DWORD vk, WORD, BYTE scan, BOOL, BOOL, BOOL was, BOOL up) {
     }
     if (vk < 0xC3 || vk > 0xDA) type(vk, scan);  // not the pad's buttons
 }
+// The box in the game's language (UTF-8, as bytes); English for the languages not listed.
+struct Words { const char *code, *title, *help; };
+static const Words WORDS[] = {
+    {"en", "RENAME OUTFIT", "ENTER  Save          ESC  Cancel          Empty = Outfit 1, 2, 3..."},
+    {"fr", "RENOMMER LA TENUE", "ENTR\xC3\x89" "E  Enregistrer      \xC3\x89" "CHAP  Annuler      Vide = nom par d\xC3\xA9" "faut"},
+    {"de", "OUTFIT UMBENENNEN", "EINGABE  Speichern      ESC  Abbrechen      Leer = Standardname"},
+    {"it", "RINOMINA COMPLETO", "INVIO  Salva      ESC  Annulla      Vuoto = nome predefinito"},
+    {"es", "CAMBIAR NOMBRE DEL CONJUNTO", "INTRO  Guardar      ESC  Cancelar      Vac\xC3\xADo = nombre predeterminado"},
+    {"mx", "CAMBIAR NOMBRE DEL CONJUNTO", "INTRO  Guardar      ESC  Cancelar      Vac\xC3\xADo = nombre predeterminado"},
+    {"pt", "RENOMEAR TRAJE", "ENTER  Salvar      ESC  Cancelar      Vazio = nome padr\xC3\xA3o"},
+};
+static const Words* volatile g_words = WORDS;
+static void language() {  // game thread: the game gives the joaat of a code, "fr" or "fr-fr"
+    u64 v = 0; if (!vs::native(vs::N_LANGUAGE, 0, 0, &v)) return;
+    const Words* found = WORDS;
+    for (auto& w : WORDS) for (const char* end : {"", "-fr", "-de", "-it", "-es", "-mx", "-br", "-pt"}) if ((u32)v == vs::joaat((std::string(w.code) + end).c_str())) found = &w;
+    g_words = found;
+}
 static void draw() {
+    std::wstring g_text; size_t g_caret; bool g_all; { Edit lock; g_text = ren::g_text; g_caret = ren::g_caret; g_all = ren::g_all; }  // a copy
     static const float X = 0.32f, W = 0.36f, Y = 0.38f, S = 0.030f;
     V.drawRect(0, 0, 1, 1, 0x00000070); V.drawRect(X, Y, W, 0.205f, 0x101014F2); V.drawRect(X, Y, W, 0.004f, 0xF2709CFF);
-    V.drawText("RENAME OUTFIT", X + 0.014f, Y + 0.020f, 0.024f, 0xFFFFFFFF, 0);
+    const Words* w = g_words; V.drawText(w->title, X + 0.014f, Y + 0.020f, 0.024f, 0xFFFFFFFF, 0);
     char n[16]; snprintf(n, sizeof n, "%d/%d", (int)g_text.size(), MAXLEN); V.drawText(n, X + W - 0.014f, Y + 0.022f, 0.020f, 0xA0A0A8FF, 2);
     const float fx = X + 0.014f, fy = Y + 0.066f, fh = 0.056f, tx = fx + 0.008f, ty = fy + 0.012f;
     V.drawRect(fx, fy, W - 0.028f, fh, 0x2A2A32FF);
@@ -202,7 +230,8 @@ static void draw() {
     if (g_all && !t.empty()) V.drawRect(tx - 0.002f, fy + 0.008f, width(t) + 0.004f, fh - 0.016f, 0xF2709CA0);
     V.drawText(t.c_str(), tx, ty, S, 0xFFFFFFFF, 0);
     if (!g_all && GetTickCount64() / 500 % 2 == 0) V.drawRect(tx + width(l), fy + 0.010f, 0.0012f, fh - 0.020f, 0xFFFFFFFF);
-    V.drawText("ENTER  Save          ESC  Cancel          Empty = Outfit 1, 2, 3...", X + W / 2, Y + 0.152f, 0.019f, 0xC8C8D0FF, 1);
+    float hs = 0.019f, hw = V.getTextWidth(w->help, hs); if (hw > W - 0.028f) hs *= (W - 0.028f) / hw;  // never wider than the box
+    V.drawText(w->help, X + W / 2, Y + 0.152f, hs, 0xC8C8D0FF, 1);
 }
 
 // Worker thread: a label of ours in the storage without a text (names file lost) reads "Outfit", not a blank row.
@@ -214,14 +243,13 @@ static void missing() {
 }
 static bool label_exists(u32 k) { char b[16]; return V.textLabelGet(k, b, sizeof b) > 0; }
 static void begin() {
-    g_text.clear(); g_dead = 0; g_done = 0; memset(g_fresh, 0, sizeof g_fresh);
     char b[256] = ""; const char* t = find(g_was); if (!t && g_was != GENERIC && V.textLabelGet(g_was, b, sizeof b) > 0) t = b;
-    if (t) g_text = clean(wide(t)); g_caret = g_text.size(); g_all = !g_text.empty();
+    { Edit lock; g_dead = 0; g_done = 0; memset(g_fresh, 0, sizeof g_fresh); g_text = t ? clean(wide(t)) : L""; g_caret = g_text.size(); g_all = !g_text.empty(); }
     shield::hold(300); int n = shield::up(g_game); say("rename: box opened, %d input functions held", n);
     InterlockedExchange(&g_state, OPEN);
 }
 static void finish() {
-    std::wstring t = clean(g_text); std::string u = utf8(t); const char* old = find(g_was);
+    std::wstring t; { Edit lock; t = clean(g_text); } std::string u = utf8(t); const char* old = find(g_was);
     if (g_done == 2 || (old && u == old)) { g_done = 0; InterlockedExchange(&g_state, CANCEL); return; }
     if (t.empty()) g_new = GENERIC;
     else {
@@ -244,31 +272,65 @@ static void tick() {
     if (s == ASKED) { begin(); s = OPEN; held = true; }
     if (s != CLOSED && now - (ULONGLONG)g_poll > 5000) { say("rename: the menu is gone, box closed"); InterlockedExchange(&g_state, CLOSED); s = CLOSED; }
     if (s == OPEN && g_done) { finish(); s = g_state; }
-    if (s == OPEN) draw();
+    if (s == OPEN && !vs::g_use) draw();  // through VISE: on_hud
     if (s != CLOSED) close = now;
     if (!held) return;
     // the game gets its keys back once Enter / Esc is up again (1.5 s at most)
     bool down = false; for (int k : {VK_RETURN, VK_ESCAPE, VK_LBUTTON}) down |= GetAsyncKeyState(k) < 0;
     if (s != CLOSED || now - close < 200 || (down && now - close < 1500)) { V.blockGameInput(1 | 2 | 4); shield::hold(150); }
-    else { held = false; shield::down(); }
+    else { held = false; if (V.release) V.release(); shield::down(); }
 }
+static void safe_tick() { __try { tick(); } __except (EXCEPTION_EXECUTE_HANDLER) { static int n = 0; if (n++ < 5) say("rename: error in the box"); InterlockedExchange(&g_state, CLOSED); } }
 static void main_loop() {
     V.keyboardHandlerRegister(on_key);
-    for (;;) { __try { tick(); } __except (EXCEPTION_EXECUTE_HANDLER) { static int n = 0; if (n++ < 5) say("rename: error in the box"); InterlockedExchange(&g_state, CLOSED); } V.scriptWait(0); }
+    for (;;) { safe_tick(); V.scriptWait(0); }
+}
+
+// ---- through VISE ----
+static void VISE_CALL on_tick(void*, double) {
+    ULONGLONG now = GetTickCount64(); InterlockedExchange64(&vs::g_ticked, (LONG64)now);
+    static ULONGLONG last = 0; if (now - last > 5000) { last = now; language(); }  // also when the box goes through ViceHook
+    if (vs::g_use) safe_tick();
+}
+static void VISE_CALL on_hud(void*, const vise_draw_api_v1* d) {
+    if (!d || d->size < vs::DRAW_NEEDS || d->viewport_width < 1 || d->viewport_height < 1) return;
+    InterlockedExchange64(&vs::g_drawn, (LONG64)GetTickCount64());
+    if (g_state != OPEN) return;
+    vs::g_d = d; draw(); vs::g_d = 0;
+}
+static void VISE_CALL on_vise_key(void*, uint32_t vk, int32_t down, uint32_t mods) {
+    if (vk > 255) return;
+    g_mods = mods; on_key(vk, 1, (BYTE)MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC, REN_LAYOUT()), FALSE, (mods & VISE_KEY_MOD_ALT) != 0, !down || (mods & VISE_KEY_MOD_REPEAT), !down);
+}
+static void vise_stop() {  // VISE is about to forget our callbacks; the hooks stay
+    const vise_host_api_v1* h = vs::g_host; if (!h) return;
+    if (vs::g_use) { g_ready = 0; InterlockedExchange(&g_state, CLOSED); vs::release(); shield::down(); }
+    if (vs::g_hud.id) h->unregister_hud(h->ctx, vs::g_hud); if (vs::g_key.id) h->unregister_key(h->ctx, vs::g_key); if (vs::g_tick.id) h->unregister_tick(h->ctx, vs::g_tick);
+    vs::g_hud = vs::g_key = vs::g_tick = {0, 0}; InterlockedExchange(&vs::g_use, 0); vs::g_host = 0;
+}
+static bool vise_start() {
+    const vise_host_api_v1* h = 0; for (int t = 0; t < 100 && !(h = vs::g_host) && GetModuleHandleW(L"vise_core.dll"); t++) Sleep(50);  // VISE calls vise_plugin_init right after loading us
+    if (!h || !vs::g_tick.id) return false;
+    V.drawRect = vs::rect; V.drawText = vs::words; V.getTextWidth = vs::width; V.textLabelGet = vs::text; V.blockGameInput = vs::block; V.release = vs::release;
+    vise_status_t a = h->register_hud(h->ctx, on_hud, 0, &vs::g_hud), b = h->register_key(h->ctx, on_vise_key, 0, &vs::g_key);
+    if (!a && !b) { InterlockedExchange(&vs::g_use, 1); return true; }
+    say("rename: VISE refused (drawing %d, keys %d)", a, b);
+    if (!a) h->unregister_hud(h->ctx, vs::g_hud); if (!b) h->unregister_key(h->ctx, vs::g_key); vs::g_hud = vs::g_key = {0, 0};
+    return false;
 }
 static void start(HMODULE vh) {
     load(); g_hooked = hook_texts();  // first of all: names already typed must show, even with rename=0
     if (!g_hooked) { say("rename: text search not as expected (other game version, or another mod): RENAME stays as it was"); return; }
     for (auto& n : g_names) give(n.key, n.text.c_str());
     if (!g_on) { say("rename: off (rename=0)"); return; }
-    const char* miss = 0;
-#define GET(f) if (!(*(void**)&V.f = (void*)GetProcAddress(vh, #f))) miss = #f
+    const char* miss = vh ? 0 : "ViceHook.dll";
+#define GET(f) if (vh && !(*(void**)&V.f = (void*)GetProcAddress(vh, #f))) miss = #f
     GET(scriptRegister); GET(scriptWait); GET(keyboardHandlerRegister); GET(blockGameInput); GET(drawRect); GET(drawText); GET(getTextWidth); GET(textLabelGet);
 #undef GET
-    if (miss) { say("rename: this ViceHook has no %s: RENAME stays as it was", miss); return; }
     __try { if (memcmp(g_game + R_SETNAME, S_SET, 7) || memcmp(g_game + R_SETNUM, S_SET, 7)) { say("rename: engine code not as expected: RENAME stays as it was"); return; } }
     __except (EXCEPTION_EXECUTE_HANDLER) { say("rename: engine code not readable: RENAME stays as it was"); return; }
-    V.scriptRegister(g_self, main_loop);
+    if (!miss) { say("rename: box through ViceHook"); V.scriptRegister(g_self, main_loop); return; }
+    if (vise_start()) say("rename: box through VISE (no %s in this ViceHook)", miss); else say("rename: no %s, and VISE cannot replace it: RENAME stays as it was", miss);
 }
 // Worker thread, all the time. base: script "shared", or 0. Like the slots, the button is only changed once it has been in memory,
 // unchanged, for 5 seconds: writing while the game loads the script crashes it.
