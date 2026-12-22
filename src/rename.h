@@ -257,13 +257,13 @@ static void on_key(DWORD vk, WORD, BYTE scan, BOOL, BOOL, BOOL was, BOOL up) {
 // The box in the game's language (UTF-8, as bytes); English for the languages not listed.
 struct Words { const char *code, *title, *enter, *save, *esc, *cancel, *empty; };
 static const Words WORDS[] = {
-    {"en", "RENAME OUTFIT", "ENTER", "Save", "ESC", "Cancel", "Empty = Outfit 1, 2, 3..."},
-    {"fr", "RENOMMER LA TENUE", "ENTR\xC3\x89" "E", "Enregistrer", "\xC3\x89" "CHAP", "Annuler", "Vide = nom par d\xC3\xA9" "faut"},
-    {"de", "OUTFIT UMBENENNEN", "EINGABE", "Speichern", "ESC", "Abbrechen", "Leer = Standardname"},
-    {"it", "RINOMINA COMPLETO", "INVIO", "Salva", "ESC", "Annulla", "Vuoto = nome predefinito"},
-    {"es", "CAMBIAR NOMBRE DEL CONJUNTO", "INTRO", "Guardar", "ESC", "Cancelar", "Vac\xC3\xADo = nombre predeterminado"},
-    {"mx", "CAMBIAR NOMBRE DEL CONJUNTO", "INTRO", "Guardar", "ESC", "Cancelar", "Vac\xC3\xADo = nombre predeterminado"},
-    {"pt", "RENOMEAR TRAJE", "ENTER", "Salvar", "ESC", "Cancelar", "Vazio = nome padr\xC3\xA3o"},
+    {"en", "Rename outfit", "ENTER", "Save", "ESC", "Cancel", "Empty = Outfit 1, 2, 3..."},
+    {"fr", "Renommer la tenue", "ENTR\xC3\x89" "E", "Enregistrer", "\xC3\x89" "CHAP", "Annuler", "Vide = nom par d\xC3\xA9" "faut"},
+    {"de", "Outfit umbenennen", "EINGABE", "Speichern", "ESC", "Abbrechen", "Leer = Standardname"},
+    {"it", "Rinomina completo", "INVIO", "Salva", "ESC", "Annulla", "Vuoto = nome predefinito"},
+    {"es", "Cambiar nombre del conjunto", "INTRO", "Guardar", "ESC", "Cancelar", "Vac\xC3\xADo = nombre predeterminado"},
+    {"mx", "Cambiar nombre del conjunto", "INTRO", "Guardar", "ESC", "Cancelar", "Vac\xC3\xADo = nombre predeterminado"},
+    {"pt", "Renomear traje", "ENTER", "Salvar", "ESC", "Cancelar", "Vazio = nome padr\xC3\xA3o"},
 };
 static const Words* volatile g_words = WORDS;
 static void language() {  // game thread: the game gives the joaat of a code, "fr" or "fr-fr"
