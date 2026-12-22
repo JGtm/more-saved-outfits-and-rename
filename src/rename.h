@@ -19,6 +19,7 @@ static struct {
     void (*scriptRegister)(HMODULE, void (*)()); void (*scriptWait)(DWORD); void (*keyboardHandlerRegister)(KeyFn); void (*blockGameInput)(uint32_t);
     void (*drawRect)(float, float, float, float, uint32_t); void (*drawText)(const char*, float, float, float, uint32_t, int); float (*getTextWidth)(const char*, float);
     int (*textLabelGet)(uint32_t, char*, int);
+    void (*nativeInit)(uint64_t); uint64_t* (*nativeCall)();  // may be missing: the box is then in English
 } V;
 bool g_on = true; static HMODULE g_self = 0;
 static volatile LONG g_ready = 0;
@@ -189,10 +190,28 @@ static void on_key(DWORD vk, WORD, BYTE scan, BOOL, BOOL, BOOL was, BOOL up) {
     }
     if (vk < 0xC3 || vk > 0xDA) type(vk, scan);  // not the pad's buttons
 }
+// The box in the game's language (UTF-8, as bytes); English for the languages not listed.
+struct Words { const char *code, *title, *help; };
+static const Words WORDS[] = {
+    {"en", "Rename outfit", "ENTER  Save          ESC  Cancel          Empty = Outfit 1, 2, 3..."},
+    {"fr", "Renommer la tenue", "ENTR\xC3\x89" "E  Enregistrer      \xC3\x89" "CHAP  Annuler      Vide = nom par d\xC3\xA9" "faut"},
+    {"de", "Outfit umbenennen", "EINGABE  Speichern      ESC  Abbrechen      Leer = Standardname"},
+    {"it", "Rinomina completo", "INVIO  Salva      ESC  Annulla      Vuoto = nome predefinito"},
+    {"es", "Cambiar nombre del conjunto", "INTRO  Guardar      ESC  Cancelar      Vac\xC3\xADo = nombre predeterminado"},
+    {"mx", "Cambiar nombre del conjunto", "INTRO  Guardar      ESC  Cancelar      Vac\xC3\xADo = nombre predeterminado"},
+    {"pt", "Renomear traje", "ENTER  Salvar      ESC  Cancelar      Vazio = nome padr\xC3\xA3o"},
+};
+static const Words* g_words = WORDS;
+static u32 joaat(const char* s) { u32 h = 0; for (; *s; s++) { h += (u8)*s; h += h << 10; h ^= h >> 6; } h += h << 3; h ^= h >> 11; return h + (h << 15); }
+static void language() {  // script thread: the game gives the joaat of a code, "fr" or "fr-fr"
+    g_words = WORDS; if (!V.nativeInit || !V.nativeCall) return;
+    V.nativeInit(0x397CA033246E825AULL); uint64_t* r = V.nativeCall(); if (!r) return;  // GET_CURRENT_LANGUAGE
+    for (auto& w : WORDS) for (const char* end : {"", "-fr", "-de", "-it", "-es", "-mx", "-br", "-pt"}) if ((u32)*r == joaat((std::string(w.code) + end).c_str())) g_words = &w;
+}
 static void draw() {
     static const float X = 0.32f, W = 0.36f, Y = 0.38f, S = 0.030f;
     V.drawRect(0, 0, 1, 1, 0x00000070); V.drawRect(X, Y, W, 0.205f, 0x101014F2); V.drawRect(X, Y, W, 0.004f, 0xF2709CFF);
-    V.drawText("RENAME OUTFIT", X + 0.014f, Y + 0.020f, 0.024f, 0xFFFFFFFF, 0);
+    V.drawText(g_words->title, X + 0.014f, Y + 0.020f, 0.024f, 0xFFFFFFFF, 0);
     char n[16]; snprintf(n, sizeof n, "%d/%d", (int)g_text.size(), MAXLEN); V.drawText(n, X + W - 0.014f, Y + 0.022f, 0.020f, 0xA0A0A8FF, 2);
     const float fx = X + 0.014f, fy = Y + 0.066f, fh = 0.056f, tx = fx + 0.008f, ty = fy + 0.012f;
     V.drawRect(fx, fy, W - 0.028f, fh, 0x2A2A32FF);
@@ -202,7 +221,8 @@ static void draw() {
     if (g_all && !t.empty()) V.drawRect(tx - 0.002f, fy + 0.008f, width(t) + 0.004f, fh - 0.016f, 0xF2709CA0);
     V.drawText(t.c_str(), tx, ty, S, 0xFFFFFFFF, 0);
     if (!g_all && GetTickCount64() / 500 % 2 == 0) V.drawRect(tx + width(l), fy + 0.010f, 0.0012f, fh - 0.020f, 0xFFFFFFFF);
-    V.drawText("ENTER  Save          ESC  Cancel          Empty = Outfit 1, 2, 3...", X + W / 2, Y + 0.152f, 0.019f, 0xC8C8D0FF, 1);
+    float hs = 0.019f, hw = V.getTextWidth(g_words->help, hs); if (hw > W - 0.028f) hs *= (W - 0.028f) / hw;  // never wider than the box
+    V.drawText(g_words->help, X + W / 2, Y + 0.152f, hs, 0xC8C8D0FF, 1);
 }
 
 // Worker thread: a label of ours in the storage without a text (names file lost) reads "Outfit", not a blank row.
@@ -214,6 +234,7 @@ static void missing() {
 }
 static bool label_exists(u32 k) { char b[16]; return V.textLabelGet(k, b, sizeof b) > 0; }
 static void begin() {
+    language();
     g_text.clear(); g_dead = 0; g_done = 0; memset(g_fresh, 0, sizeof g_fresh);
     char b[256] = ""; const char* t = find(g_was); if (!t && g_was != GENERIC && V.textLabelGet(g_was, b, sizeof b) > 0) t = b;
     if (t) g_text = clean(wide(t)); g_caret = g_text.size(); g_all = !g_text.empty();
@@ -265,6 +286,7 @@ static void start(HMODULE vh) {
 #define GET(f) if (!(*(void**)&V.f = (void*)GetProcAddress(vh, #f))) miss = #f
     GET(scriptRegister); GET(scriptWait); GET(keyboardHandlerRegister); GET(blockGameInput); GET(drawRect); GET(drawText); GET(getTextWidth); GET(textLabelGet);
 #undef GET
+    *(void**)&V.nativeInit = (void*)GetProcAddress(vh, "nativeInit"); *(void**)&V.nativeCall = (void*)GetProcAddress(vh, "nativeCall");
     if (miss) { say("rename: this ViceHook has no %s: RENAME stays as it was", miss); return; }
     __try { if (memcmp(g_game + R_SETNAME, S_SET, 7) || memcmp(g_game + R_SETNUM, S_SET, 7)) { say("rename: engine code not as expected: RENAME stays as it was"); return; } }
     __except (EXCEPTION_EXECUTE_HANDLER) { say("rename: engine code not readable: RENAME stays as it was"); return; }
