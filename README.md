@@ -128,6 +128,7 @@ says so in the log.
 
   * Only works with game version 1.0.2.1.
   * The controller buttons do not work in the RENAME box: use Enter and Esc.
+  * The RENAME box follows the game's language in English, French, German, Italian, Spanish and Portuguese; it is in English otherwise.
   * Mods that change the wardrobe's saved outfits, or the "shared" script in the
     same places, may conflict. Tested together with Extended Trunk Outfits,
     Kerosene and Wardrobe Studio 1.0.8 (Wardrobe Studio needs version 1.0.1 or
