@@ -154,33 +154,82 @@ static HKL layout() { HWND w = GetForegroundWindow(); return GetKeyboardLayout(w
 #ifndef REN_LAYOUT  // the tests give their own
 #define REN_LAYOUT layout
 #endif
+#ifndef REN_UNICODE
+#define REN_UNICODE ToUnicodeEx
+#endif
+// Caps Lock: Windows keeps it for each thread, and only refreshes it for the threads that read window messages, which this one does
+// not. A thread that has just started begins with the current state.
+static DWORD WINAPI caps_now(LPVOID) { return GetKeyState(VK_CAPITAL) & 1; }
+static bool caps() {
+    HANDLE t = CreateThread(0, 0, caps_now, 0, 0, 0); if (!t) return false;
+    DWORD on = 0; bool ok = WaitForSingleObject(t, 200) == WAIT_OBJECT_0 && GetExitCodeThread(t, &on); CloseHandle(t); return ok && on == 1;
+}
+#ifndef REN_CAPS
+#define REN_CAPS caps
+#endif
 static void type(DWORD vk, BYTE scan) {  // with the player's own layout, accents included
     u8 st[256] = {0}; auto held = [&](int k) { if (GetAsyncKeyState(k) < 0) st[k] = 0x80; };
     for (int k : {VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_MENU, VK_LMENU, VK_RMENU}) held(k);
+    if (REN_CAPS()) st[VK_CAPITAL] = 1;
     HKL kl = REN_LAYOUT();
-    wchar_t o[8]; int n = ToUnicodeEx(vk, scan, st, o, 8, 4, kl);  // 4: does not touch the keyboard's own state
-    if (n < 0) { g_dead = o[0]; return; }
+    wchar_t o[8]; int n = REN_UNICODE(vk, scan, st, o, 8, 4, kl);  // 4: does not touch the keyboard's own state
+    static const wchar_t D[] = L"^\x00A8`\x00B4~\x02C6\x02DC'\"", M[] = L"\x0302\x0308\x0300\x0301\x0303\x0302\x0303\x0301\x0308";  // the last two: US-International
+    // The game's own window may translate the key before we see it: Windows then has the ^ waiting already and gives it twice.
+    if (n < 0 || (n == 2 && o[0] == o[1] && wcschr(D, o[0]))) { if (g_dead) { insert(g_dead); insert(o[0]); g_dead = 0; } else g_dead = o[0]; return; }
     for (int i = 0; i < n; i++) {
         wchar_t c = o[i];
         if (g_dead) {  // ^ then e: one accented letter
-            static const wchar_t D[] = L"^\x00A8`\x00B4~\x02C6\x02DC", M[] = L"\x0302\x0308\x0300\x0301\x0303\x0302\x0303";
             const wchar_t* p = wcschr(D, g_dead); wchar_t two[2] = {c, p ? M[p - D] : L'\0'}, r[4]; wchar_t d = g_dead; g_dead = 0;
+            if (p && c > 0xBF && FoldStringW(MAP_COMPOSITE, &c, 1, r, 4) == 2 && r[1] == two[1]) { insert(c); continue; }  // Windows has put them together already
+            if ((d == L'\'' || d == L'"') && !wcschr(L"aeiouyAEIOUY", c)) {  // US-International: Lucia's keeps its 's, 'c is a c with a cedilla
+                if (d == L'\'' && (c == L'c' || c == L'C')) { insert(c == L'c' ? L'\x00E7' : L'\x00C7'); continue; }
+                p = 0;
+            }
             if (p && c != L' ' && FoldStringW(MAP_PRECOMPOSED, two, 2, r, 4) == 1 && r[0] < 0x180) { insert(r[0]); continue; }
             insert(d == 0x02C6 ? L'^' : d); if (c == L' ') continue;
         }
         insert(c);
     }
 }
+// Ctrl+V: the first line of the clipboard.
+static std::wstring clipboard() {
+    std::wstring r; if (!OpenClipboard(0)) return r;
+    if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) if (const wchar_t* p = (const wchar_t*)GlobalLock(h)) { r.assign(p, wcsnlen(p, std::min<size_t>(GlobalSize(h) / 2, 1000))); GlobalUnlock(h); }
+    CloseClipboard(); return r;
+}
+static bool held(int k) { return GetAsyncKeyState(k) < 0; }
+#ifndef REN_CLIPBOARD  // the tests give their own
+#define REN_CLIPBOARD clipboard
+#endif
+#ifndef REN_HELD
+#define REN_HELD held
+#endif
+static void paste(std::wstring t) {
+    t.erase(0, t.find_first_not_of(L" \t\r\n")); t.resize(std::min(t.size(), t.find_first_of(L"\r\n"))); if (t.empty()) return;
+    wchar_t b[1100]; int n = FoldStringW(MAP_PRECOMPOSED, t.c_str(), (int)t.size(), b, 1100); if (n > 0) t.assign(b, n);  // e + accent: one letter
+    g_dead = 0; for (wchar_t c : t) insert(c == L'\t' ? L' ' : c);
+}
 static int g_done = 0;  // 1 = Enter, 2 = Esc
+// The game's own BACK keys (Ctrl and Backspace on LMB) leave the box too, but only once there is no text left. Backspace: a new press,
+// so that holding it down to clear the name does not close the box. Ctrl: when it is let go with no other key in between, for Ctrl+V.
+static bool g_ctrl = false;
+static bool is_ctrl(DWORD vk) { return vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL; }
 static void on_key(DWORD vk, WORD, BYTE scan, BOOL, BOOL, BOOL was, BOOL up) {
     if (g_state != OPEN || vk > 255) return;
-    if (up) { g_fresh[vk] = false; return; }
+    if (up) {
+        g_fresh[vk] = false;
+        if (is_ctrl(vk) && g_ctrl) { g_ctrl = false; if (!g_done && g_text.empty()) g_done = 2; }
+        return;
+    }
     if (!was) g_fresh[vk] = true;
     if (!g_fresh[vk] || g_done) return;  // held since before the box opened (the RENAME key itself)
+    if (is_ctrl(vk)) { if (!was) g_ctrl = true; return; }
+    g_ctrl = false;
+    if (vk == 'V' && REN_HELD(VK_CONTROL) && !REN_HELD(VK_MENU)) { if (!was) paste(REN_CLIPBOARD()); return; }
     switch (vk) {
-        case VK_RETURN: case VK_GAMEPAD_A: g_done = 1; return;
-        case VK_ESCAPE: case VK_GAMEPAD_B: g_done = 2; return;
-        case VK_BACK: if (g_all) { g_text.clear(); g_caret = 0; } else if (g_caret) g_text.erase(--g_caret, 1); g_all = false; g_dead = 0; return;
+        case VK_RETURN: g_done = 1; return;
+        case VK_ESCAPE: g_done = 2; return;
+        case VK_BACK: if (g_dead) { g_dead = 0; return; } if (g_text.empty()) { if (!was) g_done = 2; return; } if (g_all) { g_text.clear(); g_caret = 0; } else if (g_caret) g_text.erase(--g_caret, 1); g_all = false; return;
         case VK_DELETE: if (g_all) { g_text.clear(); g_caret = 0; } else if (g_caret < g_text.size()) g_text.erase(g_caret, 1); g_all = false; return;
         case VK_LEFT: if (g_all) g_caret = 0; else if (g_caret) g_caret--; g_all = false; return;
         case VK_RIGHT: if (g_all) g_caret = g_text.size(); else if (g_caret < g_text.size()) g_caret++; g_all = false; return;
@@ -235,7 +284,7 @@ static void missing() {
 static bool label_exists(u32 k) { char b[16]; return V.textLabelGet(k, b, sizeof b) > 0; }
 static void begin() {
     language();
-    g_text.clear(); g_dead = 0; g_done = 0; memset(g_fresh, 0, sizeof g_fresh);
+    g_text.clear(); g_dead = 0; g_done = 0; g_ctrl = false; memset(g_fresh, 0, sizeof g_fresh);
     char b[256] = ""; const char* t = find(g_was); if (!t && g_was != GENERIC && V.textLabelGet(g_was, b, sizeof b) > 0) t = b;
     if (t) g_text = clean(wide(t)); g_caret = g_text.size(); g_all = !g_text.empty();
     shield::hold(300); int n = shield::up(g_game); say("rename: box opened, %d input functions held", n);
@@ -268,9 +317,9 @@ static void tick() {
     if (s == OPEN) draw();
     if (s != CLOSED) close = now;
     if (!held) return;
-    // the game gets its keys back once Enter / Esc is up again (1.5 s at most)
-    bool down = false; for (int k : {VK_RETURN, VK_ESCAPE, VK_LBUTTON}) down |= GetAsyncKeyState(k) < 0;
-    if (s != CLOSED || now - close < 200 || (down && now - close < 1500)) { V.blockGameInput(1 | 2 | 4); shield::hold(150); }
+    // the game gets its keys back once the keys that close the box are up again (5 s at most): Ctrl and Backspace are its BACK
+    bool down = false; for (int k : {VK_RETURN, VK_ESCAPE, VK_BACK, VK_CONTROL, VK_LBUTTON}) down |= GetAsyncKeyState(k) < 0;
+    if (s != CLOSED || now - close < 200 || (down && now - close < 5000)) { V.blockGameInput(1 | 2 | 4); shield::hold(150); }
     else { held = false; shield::down(); }
 }
 static void main_loop() {
