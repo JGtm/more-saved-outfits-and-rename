@@ -4,9 +4,11 @@ GTA VI single-player mod (VISE plugin), for game v1.0.2.1.
 
 ![More Saved Outfits and Rename](screenshots/cover.png)
 
-**Download:** see [Releases](../../releases) (`More-Saved-Outfits-and-Rename-1.0.1.zip`, with checksums).
+**Download:** see [Releases](../../releases) (`More-Saved-Outfits-and-Rename-1.1.0.zip`, with checksums).
 
 ![Saved Outfits menu: typed names, 31/31 outfits created](screenshots/saved-outfits.jpg)
+
+![RENAME window: type any name](screenshots/rename-window.jpg)
 
 The wardrobe only holds 10 saved outfits per character, and RENAME only offers a
 list of ready-made names. With this mod:
@@ -14,8 +16,8 @@ list of ready-made names. With this mod:
   * Each character can have up to 31 saved outfits: you choose, from 10 to 31
     (20 by default). They sit in the game's own Saved Outfits menu, and you save,
     wear, rename and delete them like the first 10.
-  * RENAME opens a small box where you type any name you want (24 characters,
-    accents included).
+  * RENAME opens a window in the style of the game's own menus, where you type
+    any name you want (24 characters, accents included).
   * Works with your existing save and for both Jason and Lucia.
 
 Everything happens in memory while the game runs. No game file is modified, and
@@ -30,8 +32,8 @@ saves. Back up your save before installing, and before removing.
 ## Requirements
 
   * GTA VI v1.0.2.1, played on PC with a runner that loads VISE.
-  * VISE with its ViceHook.dll (it is in the VISE package). Tested with VISE 0.9.0.
-    The Luau runtime is not needed.
+  * VISE with its ViceHook.dll (it is in the VISE package). Tested with VISE 0.9.0
+    and 0.9.7. The Luau runtime is not needed.
   * A keyboard, to type names.
   * Your own copy of the game.
 
@@ -85,6 +87,12 @@ empty    back to "Outfit 1, 2, 3..."
 
 Not allowed: `~ < > { } \ %`   (the game could read them as codes)
 
+You can paste a name with Ctrl+V. Backspace never closes the window while there
+is text; once the name is empty, your Back key closes it.
+
+The window is in the game's language: English, French, German, Italian, Spanish
+and Portuguese. In any other language it is in English.
+
 Your names are in plugins\saved_outfits_names.txt. The save game only holds a
 number for each name, so keep this file with your saves: without it, the outfits
 you renamed all show as "Outfit". Nothing else is lost.
@@ -127,8 +135,9 @@ says so in the log.
 ## Known limits
 
   * Only works with game version 1.0.2.1.
-  * The controller buttons do not work in the RENAME box: use Enter and Esc.
-  * The RENAME box follows the game's language in English, French, German, Italian, Spanish and Portuguese; it is in English otherwise.
+  * The controller buttons do not work in the RENAME window: use Enter and Esc.
+  * Other mods still see the keys you type in the RENAME window: a mod with a
+    letter as its shortcut may react.
   * Mods that change the wardrobe's saved outfits, or the "shared" script in the
     same places, may conflict. Tested together with Extended Trunk Outfits,
     Kerosene and Wardrobe Studio 1.0.8 (Wardrobe Studio needs version 1.0.1 or
@@ -139,6 +148,11 @@ says so in the log.
 Visual Studio 2022 (x64 tools): run `src\build.bat`, which produces
 saved_outfits.asi. sites.h lists the script places: no game bytes, only hashes of
 the original bytes (to recognise each place) and the bytes the mod writes.
+
+## Thanks
+
+To JGtm, for the RENAME window in the game's language, for the fixes to accents,
+Caps Lock and Ctrl+V, and for the idea of giving it the look of the game's menus.
 
 ## Disclaimer
 

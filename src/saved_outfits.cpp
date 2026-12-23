@@ -480,7 +480,7 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD r, LPVOID) {
         char* s = strrchr(g_dir, '\\'); if (s) s[1] = 0;
         snprintf(g_log, sizeof g_log, "%ssaved_outfits.log", g_dir);
         ren::g_self = h; load_settings(); prepare();
-        say("More Saved Outfits and Rename 1.0.1 loaded: %d saved outfits per character", g_total);
+        say("More Saved Outfits and Rename 1.1.0 loaded: %d saved outfits per character", g_total);
         CloseHandle(CreateThread(0, 0, worker, 0, 0, 0));
     }
     return TRUE;

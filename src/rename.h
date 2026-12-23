@@ -8,6 +8,7 @@
 #include "input_shield.h"
 #include <vector>
 #include <string>
+#include <cmath>
 namespace ren {
 static const u32 KEY = 0x5AFC0000, GENERIC = 0xCBE62F7C;  // GENERIC: "Outfit", shown with the number + 1
 static const int MAXLEN = 24;
@@ -20,6 +21,8 @@ static struct {
     void (*drawRect)(float, float, float, float, uint32_t); void (*drawText)(const char*, float, float, float, uint32_t, int); float (*getTextWidth)(const char*, float);
     int (*textLabelGet)(uint32_t, char*, int);
     void (*nativeInit)(uint64_t); uint64_t* (*nativeCall)();  // may be missing: the box is then in English
+    int (*createFont)(const char*, int, BOOL); void (*drawTextFont)(const char*, float, float, float, uint32_t, int, int); float (*getTextWidthFont)(const char*, float, int);  // may be missing: ViceHook's plain font
+    void (*drawPoly)(const float*, int, uint32_t);  // may be missing: square keys
 } V;
 bool g_on = true; static HMODULE g_self = 0;
 static volatile LONG g_ready = 0;
@@ -239,16 +242,17 @@ static void on_key(DWORD vk, WORD, BYTE scan, BOOL, BOOL, BOOL was, BOOL up) {
     }
     if (vk < 0xC3 || vk > 0xDA) type(vk, scan);  // not the pad's buttons
 }
-// The box in the game's language (UTF-8, as bytes); English for the languages not listed.
-struct Words { const char *code, *title, *help; };
+// The box in the game's language (UTF-8, as bytes); English for the languages not listed. "Saved Outfits" and "Outfit" are the game's own
+// words when it gives them. %s: "Outfit".
+struct Words { const char *code, *page, *title, *hint, *save, *enter, *back, *esc; };
 static const Words WORDS[] = {
-    {"en", "Rename outfit", "ENTER  Save          ESC  Cancel          Empty = Outfit 1, 2, 3..."},
-    {"fr", "Renommer la tenue", "ENTR\xC3\x89" "E  Enregistrer      \xC3\x89" "CHAP  Annuler      Vide = nom par d\xC3\xA9" "faut"},
-    {"de", "Outfit umbenennen", "EINGABE  Speichern      ESC  Abbrechen      Leer = Standardname"},
-    {"it", "Rinomina completo", "INVIO  Salva      ESC  Annulla      Vuoto = nome predefinito"},
-    {"es", "Cambiar nombre del conjunto", "INTRO  Guardar      ESC  Cancelar      Vac\xC3\xADo = nombre predeterminado"},
-    {"mx", "Cambiar nombre del conjunto", "INTRO  Guardar      ESC  Cancelar      Vac\xC3\xADo = nombre predeterminado"},
-    {"pt", "Renomear traje", "ENTER  Salvar      ESC  Cancelar      Vazio = nome padr\xC3\xA3o"},
+    {"en", "SAVED OUTFITS", "RENAME OUTFIT", "Leave it empty for \"%s 1, 2, 3...\"", "SAVE", "ENTER", "BACK", "ESC"},
+    {"fr", "TENUES ENREGISTR\u00C9ES", "RENOMMER LA TENUE", "Laisser vide pour \u00AB %s 1, 2, 3... \u00BB", "ENREGISTRER", "ENTR\u00C9E", "RETOUR", "\u00C9CHAP"},
+    {"de", "GESPEICHERTE OUTFITS", "OUTFIT UMBENENNEN", "Leer lassen f\u00FCr \"%s 1, 2, 3...\"", "SPEICHERN", "EINGABE", "ZUR\u00DCCK", "ESC"},
+    {"it", "COMPLETI SALVATI", "RINOMINA COMPLETO", "Lascia vuoto per \"%s 1, 2, 3...\"", "SALVA", "INVIO", "INDIETRO", "ESC"},
+    {"es", "CONJUNTOS GUARDADOS", "CAMBIAR NOMBRE DEL CONJUNTO", "D\u00E9jalo vac\u00EDo para \"%s 1, 2, 3...\"", "GUARDAR", "INTRO", "ATR\u00C1S", "ESC"},
+    {"mx", "CONJUNTOS GUARDADOS", "CAMBIAR NOMBRE DEL CONJUNTO", "D\u00E9jalo vac\u00EDo para \"%s 1, 2, 3...\"", "GUARDAR", "INTRO", "ATR\u00C1S", "ESC"},
+    {"pt", "TRAJES SALVOS", "RENOMEAR TRAJE", "Deixe vazio para \"%s 1, 2, 3...\"", "SALVAR", "ENTER", "VOLTAR", "ESC"},
 };
 static const Words* g_words = WORDS;
 static u32 joaat(const char* s) { u32 h = 0; for (; *s; s++) { h += (u8)*s; h += h << 10; h ^= h >> 6; } h += h << 3; h ^= h >> 11; return h + (h << 15); }
@@ -257,21 +261,60 @@ static void language() {  // script thread: the game gives the joaat of a code, 
     V.nativeInit(0x397CA033246E825AULL); uint64_t* r = V.nativeCall(); if (!r) return;  // GET_CURRENT_LANGUAGE
     for (auto& w : WORDS) for (const char* end : {"", "-fr", "-de", "-it", "-es", "-mx", "-br", "-pt"}) if ((u32)*r == joaat((std::string(w.code) + end).c_str())) g_words = &w;
 }
+// ---- drawing: the look of the game's own Saved Outfits page, measured on a 1920 x 1080 picture of it. All in pixels of that picture ----
+struct Face { int id; float cap, top; };  // ViceHook's number; height of a capital and of the line above the baseline, in font sizes
+static Face g_title = {2, 0.710f, 0.994f}, g_plain = {0, 0.700f, 1.079f};  // Bahnschrift Bold Condensed and Segoe UI, the closest of Windows' fonts to the game's
+static float g_w = 1920, g_h = 1080, g_k = 1;  // the window, and its scale
+static std::string g_page, g_hint;
+static void fonts() {  // once: ViceHook's own Segoe UI is bold, the game's rows are not
+    static bool done = false; if (done || !V.createFont || !V.drawTextFont || !V.getTextWidthFont) return;
+    done = true; const int id = V.createFont("Segoe UI", 400, FALSE); if (id >= 64) g_plain.id = id; else say("rename: Segoe UI refused (%d), the bold one is used", id);
+}
+static void rect(float x, float y, float w, float h, u32 c) { V.drawRect(x / g_w, y / g_h, w / g_w, h / g_h, c); }
+static float px(float v) { return floorf(v * g_k + 0.5f); }  // whole pixels: sharp edges
+static float wide_of(const Face& f, const std::string& s, float cap) {  // a mark after the text: its own width is taken off, as trailing spaces are not always measured
+    if (s.empty()) return 0; const float z = cap * g_k / f.cap / g_h; const std::string m = s + "|";
+    return g_w * (V.drawTextFont && V.getTextWidthFont ? V.getTextWidthFont(m.c_str(), z, f.id) - V.getTextWidthFont("|", z, f.id) : V.getTextWidth(m.c_str(), z) - V.getTextWidth("|", z));
+}
+static void text(const Face& f, const std::string& s, float x, float base, float cap, u32 c, int align = 0) {  // x, base: in the window
+    const bool any = V.drawTextFont && V.getTextWidthFont; const float z = cap * g_k / f.cap, top = any ? f.top : 1.079f;
+    if (any) V.drawTextFont(s.c_str(), x / g_w, (base - top * z) / g_h, z / g_h, c, align, f.id); else V.drawText(s.c_str(), x / g_w, (base - top * z) / g_h, z / g_h, c, align);
+}
+static float key(const char* name, const char* cap, float right) {  // SAVE [ENTER]; gives its left edge
+    const float kw = std::max(px(27), ceilf(wide_of(g_title, cap, 8.5f)) + px(13)), kh = px(26), x = floorf(right - kw), y = px(1024), r = px(5);
+    if (V.drawPoly) {
+        float p[48]; static const float C[4][2] = {{1, 0}, {1, 1}, {0, 1}, {0, 0}};
+        for (int i = 0; i < 24; i++) { const float a = (-90 + (i / 6) * 90 + (i % 6) * 18) * 0.01745329f; const float* c = C[i / 6];
+            p[2 * i] = (x + (c[0] ? kw - r : r) + r * cosf(a)) / g_w; p[2 * i + 1] = (y + (c[1] ? kh - r : r) + r * sinf(a)) / g_h; }
+        V.drawPoly(p, 24, 0xFFFFFFFF);
+    } else rect(x, y, kw, kh, 0xFFFFFFFF);
+    text(g_title, cap, x + (kw - wide_of(g_title, cap, 8.5f)) / 2, y + kh / 2 + 4.25f * g_k, 8.5f, 0x15131BFF);
+    const float lx = x - px(13) - wide_of(g_title, name, 19); text(g_title, name, lx, px(1046), 19, 0xFFFFFFFF); return lx;
+}
+static bool screen(SIZE* s) { RECT c = {}; HWND w = GetForegroundWindow(); if (!w || !GetClientRect(w, &c)) return false; s->cx = c.right; s->cy = c.bottom; return true; }
+#ifndef REN_SCREEN  // the tests give their own
+#define REN_SCREEN screen
+#endif
 static void draw() {
-    static const float X = 0.32f, W = 0.36f, Y = 0.38f, S = 0.030f;
-    V.drawRect(0, 0, 1, 1, 0x00000070); V.drawRect(X, Y, W, 0.205f, 0x101014F2); V.drawRect(X, Y, W, 0.004f, 0xF2709CFF);
-    V.drawText(g_words->title, X + 0.014f, Y + 0.020f, 0.024f, 0xFFFFFFFF, 0);
-    char n[16]; snprintf(n, sizeof n, "%d/%d", (int)g_text.size(), MAXLEN); V.drawText(n, X + W - 0.014f, Y + 0.022f, 0.020f, 0xA0A0A8FF, 2);
-    const float fx = X + 0.014f, fy = Y + 0.066f, fh = 0.056f, tx = fx + 0.008f, ty = fy + 0.012f;
-    V.drawRect(fx, fy, W - 0.028f, fh, 0x2A2A32FF);
-    std::string t = utf8(g_text), l = utf8(g_text.substr(0, g_caret));
-    // a mark after the text: its own width is taken off, as trailing spaces are not always measured
-    auto width = [](const std::string& s) { return s.empty() ? 0.0f : V.getTextWidth((s + "|").c_str(), S) - V.getTextWidth("|", S); };
-    if (g_all && !t.empty()) V.drawRect(tx - 0.002f, fy + 0.008f, width(t) + 0.004f, fh - 0.016f, 0xF2709CA0);
-    V.drawText(t.c_str(), tx, ty, S, 0xFFFFFFFF, 0);
-    if (!g_all && GetTickCount64() / 500 % 2 == 0) V.drawRect(tx + width(l), fy + 0.010f, 0.0012f, fh - 0.020f, 0xFFFFFFFF);
-    float hs = 0.019f, hw = V.getTextWidth(g_words->help, hs); if (hw > W - 0.028f) hs *= (W - 0.028f) / hw;  // never wider than the box
-    V.drawText(g_words->help, X + W / 2, Y + 0.152f, hs, 0xC8C8D0FF, 1);
+    SIZE c = {}; if (REN_SCREEN(&c) && c.cx >= 640 && c.cy >= 360) { g_w = (float)c.cx; g_h = (float)c.cy; g_k = g_h / 1080; }
+    fonts();
+    // the game's page behind, dimmed; its own prompts at the bottom hidden
+    rect(0, 0, g_w, g_h, 0x0C0B11DB);
+    { const float y = px(950), step = std::max(1.0f, px(2)), n = floorf(px(47) / step); for (float i = 0; i < n; i++) rect(0, y + i * step, g_w, step, 0x0C0B1100 | (u32)(255 * (i + 0.5f) / n)); rect(0, y + n * step, g_w, g_h - y - n * step, 0x0C0B11FF); }
+    const float W = px(688), x = floorf((g_w - W) / 2), y = px(402);
+    text(g_title, g_page + " /", x, y, 24, 0x8D8A94FF); text(g_title, g_words->title, x, y + px(47), 33, 0xFFFFFFFF);
+    // the row: white, fading to the right as the game's, but never under the text
+    const float ry = y + px(80), rh = px(63), tx = x + px(17); const std::string t = utf8(g_text); float cap = 19.5f, tw = wide_of(g_plain, t, cap); const float room = W - px(40);
+    if (tw > room) { cap *= room / tw; tw = room; }  // never wider than the row
+    const float from = std::min(W, floorf(std::max(W * 0.52f, tw + px(30)))), left = W - from, end = 0.34f + 0.56f * (1 - std::min(1.0f, left / (W * 0.48f)));
+    rect(x, ry, from, rh, 0xFFFFFFFF); { const float step = std::max(1.0f, px(5)); for (float i = 0; i < left; i += step) rect(x + from + i, ry, std::min(step, left - i), rh, 0xFFFFFF00 | (u32)(255 * (1 - (1 - end) * (i + step / 2) / left))); }
+    if (g_all && !t.empty()) rect(x + px(13), ry + px(13), tw + px(8), rh - px(26), 0x17151D2E);
+    text(g_plain, t, tx, ry + rh / 2 + cap / 2 * g_k, cap, 0x17151DFF);
+    if (!g_all && GetTickCount64() / 500 % 2 == 0) rect(floorf(tx + wide_of(g_plain, utf8(g_text.substr(0, g_caret)), cap) + px(1)), ry + px(15), std::max(1.0f, px(2)), rh - px(30), 0x17151DFF);
+    char n[16]; snprintf(n, sizeof n, "%d", (int)g_text.size()); const float ny = y + px(190); text(g_plain, n, x + px(4), ny, 18, 0xFFFFFFFF);
+    snprintf(n, sizeof n, "/  %d", MAXLEN); const float nx = x + px(4) + wide_of(g_plain, "24", 18) + px(14); text(g_plain, n, nx, ny, 18, 0x8D8A94FF);
+    float hc = 16; const float hw = wide_of(g_plain, g_hint, hc), hr = x + W - nx - px(80); if (hw > hr) hc *= hr / hw; text(g_plain, g_hint, x + W, ny, hc, 0xA9A6B1FF, 2);
+    key(g_words->save, g_words->enter, key(g_words->back, g_words->esc, g_w - px(40)) - px(28));
 }
 
 // Worker thread: a label of ours in the storage without a text (names file lost) reads "Outfit", not a blank row.
@@ -282,8 +325,11 @@ static void missing() {
     for (int i = 0; i < 2; i++) if (g_shown[i] && !told[i]) { told[i] = true; say("rename: %s asked for a name of ours (%08X)", i ? "a script" : "a menu", g_last); }
 }
 static bool label_exists(u32 k) { char b[16]; return V.textLabelGet(k, b, sizeof b) > 0; }
+static std::string game_text(u32 k, const char* none) { char b[128]; return V.textLabelGet(k, b, sizeof b) > 0 && b[0] ? b : none; }
 static void begin() {
     language();
+    std::wstring page = wide(game_text(0xC2C6A68B, g_words->page)); if (!page.empty()) CharUpperW(&page[0]); g_page = utf8(page);  // "Saved Outfits"
+    char h[256]; snprintf(h, sizeof h, g_words->hint, game_text(GENERIC, "Outfit").c_str()); g_hint = h;
     g_text.clear(); g_dead = 0; g_done = 0; g_ctrl = false; memset(g_fresh, 0, sizeof g_fresh);
     char b[256] = ""; const char* t = find(g_was); if (!t && g_was != GENERIC && V.textLabelGet(g_was, b, sizeof b) > 0) t = b;
     if (t) g_text = clean(wide(t)); g_caret = g_text.size(); g_all = !g_text.empty();
@@ -336,6 +382,8 @@ static void start(HMODULE vh) {
     GET(scriptRegister); GET(scriptWait); GET(keyboardHandlerRegister); GET(blockGameInput); GET(drawRect); GET(drawText); GET(getTextWidth); GET(textLabelGet);
 #undef GET
     *(void**)&V.nativeInit = (void*)GetProcAddress(vh, "nativeInit"); *(void**)&V.nativeCall = (void*)GetProcAddress(vh, "nativeCall");
+    *(void**)&V.createFont = (void*)GetProcAddress(vh, "createFont"); *(void**)&V.drawTextFont = (void*)GetProcAddress(vh, "drawTextFont"); *(void**)&V.getTextWidthFont = (void*)GetProcAddress(vh, "getTextWidthFont");
+    *(void**)&V.drawPoly = (void*)GetProcAddress(vh, "drawPoly");
     if (miss) { say("rename: this ViceHook has no %s: RENAME stays as it was", miss); return; }
     __try { if (memcmp(g_game + R_SETNAME, S_SET, 7) || memcmp(g_game + R_SETNUM, S_SET, 7)) { say("rename: engine code not as expected: RENAME stays as it was"); return; } }
     __except (EXCEPTION_EXECUTE_HANDLER) { say("rename: engine code not readable: RENAME stays as it was"); return; }
