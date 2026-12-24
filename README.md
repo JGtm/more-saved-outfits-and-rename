@@ -4,7 +4,7 @@ GTA VI single-player mod (VISE plugin), for game v1.0.2.1.
 
 ![More Saved Outfits and Rename](screenshots/cover.png)
 
-**Download:** see [Releases](../../releases) (`More-Saved-Outfits-and-Rename-1.1.0.zip`, with checksums).
+**Download:** see [Releases](../../releases) (`More-Saved-Outfits-and-Rename-1.1.1.zip`, with checksums).
 
 ![Saved Outfits menu: typed names, 31/31 outfits created](screenshots/saved-outfits.jpg)
 
@@ -128,7 +128,9 @@ says so in the log.
      plugin makes them accept the new ones, once the scripts have fully loaded.
   3. Each row of the menu is an item of the game's catalogue. The plugin asks the
      game which catalogue is in use (another mod may have replaced it), adds rows
-     to it in memory and answers for them.
+     to it in memory and answers for them. It does so where the game asks for an item,
+     not in the shared function itself, so that mods which take their own hook off
+     and put it back there (ExtendedShops with VISE 0.9.5 or newer) cannot remove it.
   4. The game stores a name as a number, never as text. A typed name gets a new
      number, and the plugin gives the text when the game looks that number up.
 
@@ -140,8 +142,11 @@ says so in the log.
     letter as its shortcut may react.
   * Mods that change the wardrobe's saved outfits, or the "shared" script in the
     same places, may conflict. Tested together with Extended Trunk Outfits,
-    Kerosene and Wardrobe Studio 1.0.8 (Wardrobe Studio needs version 1.0.1 or
-    newer of this mod).
+    Kerosene, Wardrobe Studio 1.0.8 (needs version 1.0.1 or newer of this mod) and
+    ExtendedShops 1.3.0 (needs version 1.1.1 or newer of this mod).
+  * With ExtendedShops 1.3.0, some saved outfits were emptied when the wardrobe
+    was opened, in my tests. It happens without this mod too
+    ([reported](https://github.com/iMex6K/ExtendedShops/issues/829)). Back up your save.
 
 ## Building from source
 
@@ -153,6 +158,8 @@ the original bytes (to recognise each place) and the bytes the mod writes.
 
 To JGtm, for the RENAME window in the game's language, for the fixes to accents,
 Caps Lock and Ctrl+V, and for the idea of giving it the look of the game's menus.
+
+To WorstPirateYouEverSeen, for the report and logs on ExtendedShops (#6).
 
 ## Disclaimer
 

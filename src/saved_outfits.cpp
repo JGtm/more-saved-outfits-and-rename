@@ -7,8 +7,8 @@
 //    creates, checks, saves and loads them like its own;
 //  - scripts: the test "is this a saved outfit slot?" (17 copies in 4 scripts) also accepts our slots, and the loops over
 //    the slot type hand out our slots. Scripts are changed once they have been in memory, unchanged, for 5 seconds.
-//  - menu: each row of Saved Outfits is a catalogue item holding its slot. The game's one "find this item" function also
-//    answers for our item ids (a copy of an original saved outfit item, with our slot), and the row lists of the two
+//  - menu: each row of Saved Outfits is a catalogue item holding its slot. The calls to the game's one "find this item" function
+//    also get an answer for our item ids (a copy of an original saved outfit item, with our slot), and the row lists of the two
 //    wardrobes are extended in memory. "Save outfit" takes the first row whose slot is empty, so it needs the rows.
 //    A row is only shown if the character owns its item: the three script natives that look an item up in an inventory
 //    are answered, for our item ids only, with an original saved outfit item (the game gives those to both characters).
@@ -104,8 +104,22 @@ static const u64 R_ITEM = 0xB1ED80;  // u8* find_item(database, id): the 0x60 by
 static const u8 S_ITEM[11] = {0x56,0x57,0x48,0x83,0xEC,0x28,0x89,0xD6,0x48,0x89,0xCF};
 static const u32 TYPE_OUTFIT = 0x857A36BB;
 typedef u8* (*FindItem)(void*, u32);
+// Every place in the game that calls the item search (one of them jumps to it). These are redirected, not the function
+// itself: other mods (VISE, ExtendedShops) put a jump on its first bytes, take it off and put it back, which erased ours.
+// Their jumps stay where they are and still answer: my_find asks the function like the game does.
+static const u32 R_FIND[] = {
+    0x3E28F,0x8F7A25,0x8F7E0D,0x8F7E61,0x8F7EF0,0x8F886F,0x8F8CF1,0x95C9E5,0xA285FE,0xB1ED10,0xB9BB8F,0xCEE318,0xD1559E,
+    0xD15C04,0xD3521B,0xD3531E,0x1046D3D,0x1046E4A,0x1112FCF,0x111332C,0x138C575,0x1477381,0x1477579,0x149E5A6,0x15BEAC8,0x1729713,
+    0x172978A,0x181A338,0x18D68A5,0x1A4AA30,0x1A4AA42,0x1A85F9F,0x1AAB20E,0x1CE8F6E,0x1CF5CC1,0x1D1DA0C,0x1DDFB33,0x1DDFBA4,0x1DDFCA5,
+    0x1FC1F3E,0x1FE6EC6,0x2076ECE,0x20A048D,0x20A051F,0x20A0761,0x24B7346,0x24BD2B9,0x2551BF3,0x263777F,0x2777EEE,0x27C6B89,0x27F815C,
+    0x27F8238,0x288B4E6,0x288CE9A,0x2AD19A4,0x2B25B6F,0x2D5AB16,0x2DA6E96,0x2DC9366,0x2EB60E8,0x2EB6694,0x2EB6948,0x2EB6C4C,0x2EB7EE4,
+    0x2EB7F06,0x2EB9314,0x2EB94AA,0x2EB9874,0x2EB9FC9,0x2EBAE50,0x2EBB51B,0x2EBD887,0x2EBDAD7,0x2EBDC1D,0x2EBDD59,0x2EBFFAA,0x2EC389A,
+    0x2EC72E1,0x2EC89F1,0x2ECE09B,0x2ECE5CF,0x2ECED1E,0x2ECFB3F,0x2ED043E,0x2ED0DF3,0x2ED2725,0x2ED2AC6,0x2ED2F1E,0x2ED4FD9,0x2ED7823,
+    0x2EE3A0E,0x2EE3DA6,0x2EE3F46,0x2EE60B9,0x2EE6655,0x2EE6751,0x2EF13BD,0x2F0BCD9,0x2FFB72B,0x2FFB9C4,0x2FFBA64,0x306F368,0x308B677,
+    0x33095D8,0x33254C0,0x33255A1,0x3325813,0x332C52F,0x332FDF3,0x3339EE5,0x333A250,0x333A2EC,0x333A378,0x333A454,0x37071E6,0x3E9B481,
+    0x3E9C049,0x3E9DE62,0x3E9F2B0,0x3E9F30C,0x3E9F8A4,0x4338722,0x43C0021,0x43F546A,0x442644B,0x447C578,0x51D0E71,0x51D0F5A,0x544BC77};
+static const int NF = sizeof R_FIND / sizeof R_FIND[0];
 static FindItem g_find = 0;
-static u64 g_other = 0;  // where the item search already jumps to, when another mod (VISE's clothing functions) got there first
 alignas(16) static u8 g_item[21][0x60];
 static volatile LONG g_asked = 0;
 static void* volatile g_db = 0;  // the item database, as the game gives it
@@ -286,9 +300,28 @@ static u64 jump_at(const u8* p) {
     const DWORD run = PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
     return to && VirtualQuery((void*)to, &m, sizeof m) == sizeof m && m.State == MEM_COMMIT && (m.Protect & run) ? to : 0;
 }
+// Sends a 5 byte call (or jump) somewhere else, while the game may be running it.
+static bool retarget(u8* at, const u8* to) {
+    long long d = to - (at + 5); DWORD old;
+    if (d > 0x7FFFFFFFLL || d < -0x7FFFFFFFLL || !VirtualProtect(at, 5, PAGE_EXECUTE_READWRITE, &old)) return false;
+    int v = (int)d; HANDLE me = GetCurrentProcess();
+    if ((((u64)at + 1) & 7) <= 4) *(volatile int*)(at + 1) = v;  // inside one aligned group of 8 bytes: seen whole or not at all
+    else {  // in two groups: a thread that comes by meanwhile waits on a jump to itself
+        u8 b[5]; memcpy(b, at, 1); memcpy(b + 1, &v, 4); u16 w; memcpy(&w, b, 2);
+        *(volatile u16*)at = 0xFEEB; FlushInstructionCache(me, at, 5); FlushProcessWriteBuffers();
+        at[2] = b[2]; at[3] = b[3]; at[4] = b[4]; FlushInstructionCache(me, at, 5); FlushProcessWriteBuffers();
+        *(volatile u16*)at = w;
+    }
+    VirtualProtect(at, 5, old, &old); FlushInstructionCache(me, at, 5);
+    return true;
+}
+static bool goes_to(u64 at, u64 to) { int d; if ((g_game[at] & 0xFE) != 0xE8) return false; memcpy(&d, g_game + at + 1, 4); return at + 5 + (long long)d == to; }
 static bool hook_engine() {
+    bool other = false, skip[NF] = {}; int left = 0; char where[120] = "";
     __try {
-        if (memcmp(g_game + R_ITEM, S_ITEM, 11) && !(g_other = jump_at(g_game + R_ITEM))) { say("engine: item search not as expected (other game version, or another mod): nothing will be changed"); return false; }
+        for (int k = 0; k < NF; k++) if (!goes_to(R_FIND[k], R_ITEM)) { skip[k] = true; if (left++ < 8) snprintf(where + strlen(where), sizeof where - strlen(where), " %X", R_FIND[k]); }
+        if (left > 10) { say("engine: %d of the %d item searches not as expected (other game version, or another mod): nothing will be changed", left, NF); return false; }
+        if (memcmp(g_game + R_ITEM, S_ITEM, 11) && !(other = jump_at(g_game + R_ITEM) != 0)) { say("engine: item search not as expected (other game version, or another mod): nothing will be changed"); return false; }
         if (memcmp(g_game + R_CALL, S_CALL, 5) || memcmp(g_game + R_FILL, S_FILL, 8) || memcmp(g_game + R_GROW, S_GROW, 16) ||
             memcmp(g_game + R_OWN[0], S_OWN[0], 5) || memcmp(g_game + R_OWN[1], S_OWN[1], 5) || memcmp(g_game + R_OWN[2], S_OWN[2], 5)) {
             say("engine: code not as expected (other game version, or another mod): nothing will be changed"); return false; }
@@ -303,11 +336,9 @@ static bool hook_engine() {
     if (rel > 0x7FFFFFFFLL || rel < -0x7FFFFFFFLL) { say("engine: jump too far: nothing will be changed"); return false; }
     const u8 j[6] = {0xFF, 0x25, 0, 0, 0, 0}; memcpy(t, j, 6); void* f = (void*)my_fill; memcpy(t + 6, &f, 8);
     DWORD old;
-    // item search: 5 byte jump -> t+16 -> my_find; the original goes on from t+32 (its first 6 bytes, then the rest)
-    u8* it = g_game + R_ITEM; f = (void*)my_find; memcpy(t + 16, j, 6); memcpy(t + 22, &f, 8);
-    f = it + 6; memcpy(t + 32, S_ITEM, 6); memcpy(t + 38, j, 6); memcpy(t + 44, &f, 8); g_find = g_other ? (FindItem)g_other : (FindItem)(t + 32);
-    long long rel2 = (t + 16) - (it + 5);
-    if (rel2 > 0x7FFFFFFFLL || rel2 < -0x7FFFFFFFLL || ((u64)it & 7)) { say("engine: jump too far: nothing will be changed"); return false; }
+    // item search: each call to it -> t+16 -> my_find, which asks the function itself
+    g_find = (FindItem)(g_game + R_ITEM); f = (void*)my_find; memcpy(t + 16, j, 6); memcpy(t + 22, &f, 8);
+    for (int k = 0; k < NF; k++) { long long d = (t + 16) - (g_game + R_FIND[k] + 5); if (d > 0x7FFFFFFFLL || d < -0x7FFFFFFFLL) { say("engine: jump too far: nothing will be changed"); return false; } }
     const int NC = 3 + NU;  // calls to redirect: 3 for ownership, then the unlock list; stubs at t+64, t+80...
     void* own[NC] = {(void*)my_guid, (void*)my_list, (void*)my_count, (void*)my_unlock<0>, (void*)my_unlock<1>, (void*)my_unlock<2>, (void*)my_unlock<3>, (void*)my_unlock<4>, (void*)my_unlock<5>};
     u64 at[NC]; for (int k = 0; k < NC; k++) at[k] = k < 3 ? R_OWN[k] : R_UNL[k - 3];
@@ -318,9 +349,7 @@ static bool hook_engine() {
         if (d > 0x7FFFFFFFLL || d < -0x7FFFFFFFLL) { say("engine: jump too far: nothing will be changed"); return false; }
     }
     FlushInstructionCache(GetCurrentProcess(), t, 256); g_page = t;
-    if (!VirtualProtect(it, 8, PAGE_EXECUTE_READWRITE, &old)) { say("engine: code is write protected (error %lu): nothing will be changed", GetLastError()); return false; }
-    { u8 w[8]; memcpy(w, it, 8); w[0] = 0xE9; int r2 = (int)rel2; memcpy(w + 1, &r2, 4); LONG64 v; memcpy(&v, w, 8); InterlockedExchange64((LONG64*)it, v); }  // in one go
-    VirtualProtect(it, 8, old, &old); FlushInstructionCache(GetCurrentProcess(), it, 8);
+    for (int k = 0; k < NF; k++) if (!skip[k] && !retarget(g_game + R_FIND[k], t + 16)) { say("engine: code is write protected (error %lu): no slot will be added", GetLastError()); return false; }
     for (int k = 0; k < NC; k++) {  // before the slots: without these the rows would stay hidden
         u8* c = g_game + at[k]; int d = (int)((t + 64 + 16 * k) - (c + 5));
         if (!VirtualProtect(c, 8, PAGE_EXECUTE_READWRITE, &old)) { say("engine: code is write protected (error %lu): no slot will be added", GetLastError()); return false; }
@@ -331,7 +360,8 @@ static bool hook_engine() {
     int r32 = (int)rel; memcpy(site + 1, &r32, 4);
     VirtualProtect(site, 5, old, &old); FlushInstructionCache(GetCurrentProcess(), site, 5);
     u16 n = *(u16*)(g_game + R_LIST + 8);
-    if (g_other) say("engine: another mod already answers the item search: ours goes first, then theirs");
+    say("engine: %d item searches redirected%s", NF - left, other ? " (another mod answers them too)" : "");
+    if (left) say("engine: %d item searches left alone, another mod changed them:%s", left, where);
     say("engine: hooked%s", n ? " (the list was already filled: the new slots come at the next save loading)" : "");
     return true;
 }
@@ -480,7 +510,7 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD r, LPVOID) {
         char* s = strrchr(g_dir, '\\'); if (s) s[1] = 0;
         snprintf(g_log, sizeof g_log, "%ssaved_outfits.log", g_dir);
         ren::g_self = h; load_settings(); prepare();
-        say("More Saved Outfits and Rename 1.1.0 loaded: %d saved outfits per character", g_total);
+        say("More Saved Outfits and Rename 1.1.1 loaded: %d saved outfits per character", g_total);
         CloseHandle(CreateThread(0, 0, worker, 0, 0, 0));
     }
     return TRUE;
